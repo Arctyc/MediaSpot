@@ -1,12 +1,14 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Category, CATEGORY_META, Item, LibraryData, Section, SeriesSummary } from "../api";
+import { api, Category, CATEGORY_META, EntryRef, Item, LibraryData, Section, SeriesSummary } from "../api";
 import type { TvTab } from "../App";
 import SearchBar from "./SearchBar";
-import MediaCard from "./MediaCard";
+import MediaCard, { CardDnd } from "./MediaCard";
 import SeriesCard from "./SeriesCard";
 import WatchNext from "./WatchNext";
 import Upcoming from "./Upcoming";
 import { SeriesPickerDialog } from "./SeriesDialogs";
+
+type Entry = { kind: "series"; series: SeriesSummary } | { kind: "item"; item: Item };
 
 interface Props {
   category: Category;
@@ -27,9 +29,9 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   const [grouping, setGrouping] = useState(false);
   const [pickerItem, setPickerItem] = useState<Item | null>(null);
   const [dragging, setDragging] = useState(false);
-  const [overId, setOverId] = useState<number | null>(null);
-  const [overEnd, setOverEnd] = useState<Section | null>(null);
-  const dragId = useRef<number | null>(null);
+  const [overKey, setOverKey] = useState<string | null>(null);
+  const [overSection, setOverSection] = useState<Section | null>(null);
+  const dragRef = useRef<EntryRef | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -74,34 +76,51 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   }
 
   function endDrag() {
-    dragId.current = null;
+    dragRef.current = null;
     setDragging(false);
-    setOverId(null);
-    setOverEnd(null);
+    setOverKey(null);
+    setOverSection(null);
   }
 
-  /** Drops the dragged item onto `target`'s slot, or at the end of the section when there is no target. */
-  async function dropOn(section: Section, target: Item | null) {
-    const id = dragId.current;
+  /** Drops the dragged card onto `target`'s slot, or at the end of the section when there is no target. */
+  async function dropOn(section: Section, target: EntryRef | null) {
+    const dragged = dragRef.current;
     endDrag();
-    if (id === null || id === target?.id) return;
+    if (!dragged || (target && target.kind === dragged.kind && target.id === dragged.id)) return;
     try {
-      await api.moveItem(category, id, section, target?.id ?? null);
+      await api.moveEntry(category, dragged, section, target);
       onReload();
     } catch (e) {
       setError(String(e));
     }
   }
 
-  function startDrag(id: number) {
-    dragId.current = id;
-    // Deferred so the layout change does not cancel the browser's drag.
-    window.setTimeout(() => { if (dragId.current === id) setDragging(true); }, 0);
+  function startDrag(ref: EntryRef) {
+    dragRef.current = ref;
+    window.setTimeout(() => { if (dragRef.current === ref) setDragging(true); }, 0);
   }
 
-  const sectionOf = (sec: Section) => ({
-    series: data?.series.filter((s) => s.section === sec) ?? [],
-    items: data?.items.filter((i) => i.section === sec) ?? [],
+  const keyOf = (ref: EntryRef) => `${ref.kind}-${ref.id}`;
+
+  /** Series cards and loose items of a section in manual order (series first on ties). */
+  const entriesOf = (sec: Section): Entry[] => {
+    const entries: Entry[] = [
+      ...(data?.series.filter((s) => s.section === sec) ?? []).map((series): Entry => ({ kind: "series", series })),
+      ...(data?.items.filter((i) => i.section === sec) ?? []).map((item): Entry => ({ kind: "item", item })),
+    ];
+    const rank = (e: Entry) => (e.kind === "series" ? 0 : 1);
+    const tie = (e: Entry) => (e.kind === "series" ? e.series.id : -e.item.id);
+    const order = (e: Entry) => (e.kind === "series" ? e.series.sortOrder : e.item.sortOrder);
+    return entries.sort((x, y) => order(x) - order(y) || rank(x) - rank(y) || tie(x) - tie(y));
+  };
+
+  const cardDnd = (ref: EntryRef, sec: Section): CardDnd => ({
+    dragging: dragging && dragRef.current?.kind === ref.kind && dragRef.current.id === ref.id,
+    over: overKey === keyOf(ref) && keyOf(dragRef.current ?? { kind: "item", id: -1 }) !== keyOf(ref),
+    onDragStart: () => startDrag(ref),
+    onDragEnd: endDrag,
+    onDragEnter: () => { setOverKey(keyOf(ref)); setOverSection(null); },
+    onDrop: () => dropOn(sec, ref),
   });
 
   return (
@@ -141,24 +160,25 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
       {tab === "library" && data && (
         <>
           {meta.sections.map(({ key: sec, label }, secIndex) => {
-            const { series, items } = sectionOf(sec);
-            const endTile = dragging && (
-              <div
-                className={`drop-end${overEnd === sec ? " over" : ""}`}
-                onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}
-                onDragEnter={() => { setOverEnd(sec); setOverId(null); }}
+            const entries = entriesOf(sec);
+            const zone = dragging && overSection === sec && overKey === null;
+            return (
+              <section
+                className={`library-section${zone ? " drop-zone" : ""}`}
+                key={sec}
+                onDragOver={(e) => {
+                  if (!dragRef.current) return;
+                  e.preventDefault();
+                  e.dataTransfer.dropEffect = "move";
+                }}
+                onDragEnter={() => { if (dragRef.current) { setOverSection(sec); setOverKey(null); } }}
                 onDrop={(e) => { e.preventDefault(); dropOn(sec, null); }}
               >
-                Drop here to move to {label}
-              </div>
-            );
-            return (
-              <section className="library-section" key={sec}>
                 <div className="section-header">
                   <h2>{label}</h2>
-                  <span className="count">{series.length + items.length}</span>
+                  <span className="count">{entries.length}</span>
                 </div>
-                {series.length + items.length === 0 && !dragging ? (
+                {entries.length === 0 ? (
                   <p className="empty">
                     {secIndex === 0
                       ? `Nothing in ${label} yet. Use the search bar above to add ${meta.noun}.`
@@ -166,28 +186,28 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
                   </p>
                 ) : (
                   <div className="card-grid">
-                    {series.map((s: SeriesSummary) => (
-                      <SeriesCard key={`s${s.id}`} series={s} onOpen={onOpenSeries} onChanged={onReload} onError={setError} />
-                    ))}
-                    {items.map((it) => (
-                      <MediaCard
-                        key={it.id}
-                        item={it}
-                        onOpen={onOpenItem}
-                        onChanged={onReload}
-                        onError={setError}
-                        onAddToSeries={category === "book" ? setPickerItem : undefined}
-                        dnd={{
-                          dragging: dragging && dragId.current === it.id,
-                          over: overId === it.id && dragId.current !== it.id,
-                          onDragStart: () => startDrag(it.id),
-                          onDragEnd: endDrag,
-                          onDragEnter: () => { setOverId(it.id); setOverEnd(null); },
-                          onDrop: () => dropOn(sec, it),
-                        }}
-                      />
-                    ))}
-                    {endTile}
+                    {entries.map((e) =>
+                      e.kind === "series" ? (
+                        <SeriesCard
+                          key={`s${e.series.id}`}
+                          series={e.series}
+                          onOpen={onOpenSeries}
+                          onChanged={onReload}
+                          onError={setError}
+                          dnd={cardDnd({ kind: "series", id: e.series.id }, sec)}
+                        />
+                      ) : (
+                        <MediaCard
+                          key={e.item.id}
+                          item={e.item}
+                          onOpen={onOpenItem}
+                          onChanged={onReload}
+                          onError={setError}
+                          onAddToSeries={category === "book" ? setPickerItem : undefined}
+                          dnd={cardDnd({ kind: "item", id: e.item.id }, sec)}
+                        />
+                      )
+                    )}
                   </div>
                 )}
               </section>

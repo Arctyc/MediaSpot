@@ -63,7 +63,7 @@ fn main() {
             commands::add_manual,
             commands::remove_item,
             commands::set_section,
-            commands::move_item,
+            commands::move_entry,
             commands::set_rating,
             commands::refresh_item,
             commands::get_episodes,

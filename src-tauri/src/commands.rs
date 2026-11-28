@@ -215,17 +215,17 @@ pub fn set_section(state: State<'_, AppState>, category: String, id: i64, sectio
     })
 }
 
-/// Drag and drop. The item takes the slot of `target_id` in `section`; without a target it goes last.
+/// Drag and drop. The entry takes the slot of `target` in `section`; without a target it goes last.
 #[tauri::command]
-pub fn move_item(
+pub fn move_entry(
     state: State<'_, AppState>,
     category: String,
-    id: i64,
+    dragged: EntryRef,
     section: String,
-    target_id: Option<i64>,
+    target: Option<EntryRef>,
 ) -> AppResult<()> {
     check_section(&category, &section)?;
-    state.with_db(|c| db::move_item(c, &category, id, &section, target_id))
+    state.with_db(|c| db::move_entry(c, &category, dragged, &section, target))
 }
 
 #[tauri::command]
@@ -315,9 +315,7 @@ pub fn delete_series(state: State<'_, AppState>, series_id: i64) -> AppResult<()
 pub fn set_series_read(state: State<'_, AppState>, series_id: i64, read: bool) -> AppResult<SeriesSummary> {
     state.with_db(|c| {
         let section = if read { "done" } else { "active" };
-        for b in db::series_books(c, series_id)? {
-            db::set_section(c, "book", b.id, section)?;
-        }
+        db::set_series_section(c, series_id, section)?;
         Ok(db::get_series(c, series_id)?.series)
     })
 }

@@ -25,6 +25,7 @@ pub struct Item {
     pub series_position: Option<f64>,
     /// When the item was watched, read, or played (set on entering the done section).
     pub completed_at: Option<String>,
+    pub sort_order: i64,
     pub tv: Option<TvProgress>,
 }
 
@@ -97,6 +98,21 @@ pub struct SeriesSummary {
     pub read_count: i64,
     pub authors: Option<String>,
     pub created_at: String,
+    pub sort_order: i64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EntryKind {
+    Item,
+    Series,
+}
+
+/// A card in a library grid: a single item or a book series.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+pub struct EntryRef {
+    pub kind: EntryKind,
+    pub id: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]

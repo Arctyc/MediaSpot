@@ -2,6 +2,7 @@ import { useCallback, useRef, useState } from "react";
 import { api, SeriesSummary } from "../api";
 import Art from "./Art";
 import DropdownMenu from "./DropdownMenu";
+import type { CardDnd } from "./MediaCard";
 import { TextPromptDialog } from "./SeriesDialogs";
 
 interface Props {
@@ -9,9 +10,10 @@ interface Props {
   onOpen: (id: number) => void;
   onChanged: () => void;
   onError: (msg: string) => void;
+  dnd?: CardDnd;
 }
 
-export default function SeriesCard({ series, onOpen, onChanged, onError }: Props) {
+export default function SeriesCard({ series, onOpen, onChanged, onError, dnd }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirm, setConfirm] = useState<"ungroup" | "delete" | null>(null);
   const [renaming, setRenaming] = useState(false);
@@ -36,7 +38,34 @@ export default function SeriesCard({ series, onOpen, onChanged, onError }: Props
   const allRead = series.section === "done";
 
   return (
-    <div className="card series-card" onClick={() => onOpen(series.id)}>
+    <div
+      className={`card series-card${dnd?.dragging ? " dragging" : ""}${dnd?.over ? " drop-target" : ""}`}
+      onClick={() => onOpen(series.id)}
+      draggable={!!dnd}
+      onDragStart={(e) => {
+        if (!dnd) return;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", `series-${series.id}`);
+        dnd.onDragStart();
+      }}
+      onDragEnd={dnd?.onDragEnd}
+      onDragOver={(e) => {
+        if (!dnd) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+      }}
+      onDragEnter={(e) => {
+        if (!dnd) return;
+        e.stopPropagation();
+        dnd.onDragEnter();
+      }}
+      onDrop={(e) => {
+        if (!dnd) return;
+        e.preventDefault();
+        e.stopPropagation();
+        dnd.onDrop();
+      }}
+    >
       <div className="card-art stacked">
         <Art src={series.imageUrl} title={series.title} />
         <span className={`card-badge ${allRead ? "subtle" : ""}`} title="Books read">

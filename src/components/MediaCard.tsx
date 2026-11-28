@@ -79,7 +79,11 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
         e.preventDefault();
         e.dataTransfer.dropEffect = "move";
       }}
-      onDragEnter={dnd?.onDragEnter}
+      onDragEnter={(e) => {
+        if (!dnd) return;
+        e.stopPropagation();
+        dnd.onDragEnter();
+      }}
       onDrop={(e) => {
         if (!dnd) return;
         e.preventDefault();

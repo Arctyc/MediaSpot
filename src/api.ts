@@ -39,6 +39,7 @@ export interface Item {
   seriesPosition: number | null;
   /** When the item was watched, read, or played. */
   completedAt: string | null;
+  sortOrder: number;
   tv: TvProgress | null;
 }
 
@@ -52,7 +53,11 @@ export interface SeriesSummary {
   readCount: number;
   authors: string | null;
   createdAt: string;
+  sortOrder: number;
 }
+
+/** A card in a library grid: a single item or a book series. */
+export interface EntryRef { kind: "item" | "series"; id: number; }
 
 export interface SeriesDetail { series: SeriesSummary; books: Item[]; }
 export interface LibraryData { items: Item[]; series: SeriesSummary[]; }
@@ -136,11 +141,11 @@ export const CATEGORY_META: Record<
 > = {
   movie: { label: "Movies", noun: "movies", icon: "🎬", provider: "TMDB", sections: [{ key: "active", label: "To-Watch" }, { key: "done", label: "Watched" }], doneDateLabel: "Watched on", subtitleHint: "e.g. 2014 · Christopher Nolan" },
   tv: { label: "TV Shows", noun: "shows", icon: "📺", provider: "TVMaze", sections: [{ key: "active", label: "Watching" }, { key: "done", label: "Completed" }], doneDateLabel: "Completed on", subtitleHint: "e.g. HBO · 2011–2019" },
-  book: { label: "Books", noun: "books", icon: "📚", provider: "Hardcover", sections: [{ key: "active", label: "Reading" }, { key: "done", label: "Completed" }], doneDateLabel: "Read on", subtitleHint: "Author(s)" },
+  book: { label: "Books", noun: "books", icon: "📚", provider: "Hardcover", sections: [{ key: "active", label: "Reading" }, { key: "todo", label: "To-Read" }, { key: "done", label: "Completed" }], doneDateLabel: "Read on", subtitleHint: "Author(s)" },
   game: { label: "Video Games", noun: "games", icon: "🎮", provider: "IGDB", sections: [{ key: "active", label: "Playing" }, { key: "todo", label: "To-Play" }, { key: "done", label: "Completed" }], doneDateLabel: "Played on", subtitleHint: "e.g. Nintendo · Switch" },
 };
 
-export const SERIES_SECTIONS: SectionDef[] = [{ key: "active", label: "To read" }, { key: "done", label: "Read" }];
+export const SERIES_SECTIONS: SectionDef[] = [{ key: "todo", label: "To-Read" }, { key: "active", label: "Reading" }, { key: "done", label: "Read" }];
 
 export function sectionLabel(category: Category, key: Section): string {
   return CATEGORY_META[category].sections.find((s) => s.key === key)?.label ?? key;
@@ -160,9 +165,9 @@ export const api = {
   removeItem: (category: Category, id: number) => invoke<void>("remove_item", { category, id }),
   setSection: (category: Category, id: number, section: Section) =>
     invoke<Item>("set_section", { category, id, section }),
-  /** Drop onto `targetId` to take its slot in `section`; omit the target to go last. */
-  moveItem: (category: Category, id: number, section: Section, targetId: number | null) =>
-    invoke<void>("move_item", { category, id, section, targetId }),
+  /** Drop onto `target` to take its slot in `section`; omit the target to go last. */
+  moveEntry: (category: Category, dragged: EntryRef, section: Section, target: EntryRef | null) =>
+    invoke<void>("move_entry", { category, dragged, section, target }),
   setRating: (category: Category, id: number, rating: number) => invoke<Item>("set_rating", { category, id, rating }),
   refreshItem: (category: Category, id: number) => invoke<Item>("refresh_item", { category, id }),
 
