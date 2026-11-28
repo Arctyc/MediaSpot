@@ -11,62 +11,144 @@ use crate::models::{
     Episode, EpisodeData, EpisodeWithShow, Item, ItemData, SeriesDetail, SeriesSummary, Settings, TvProgress,
 };
 
-const SCHEMA: &str = r#"
-CREATE TABLE IF NOT EXISTS settings (
-    key   TEXT PRIMARY KEY,
-    value TEXT NOT NULL
-);
+const SCHEMA_VERSION: i64 = 3;
 
-CREATE TABLE IF NOT EXISTS items (
-    id             INTEGER PRIMARY KEY AUTOINCREMENT,
-    category       TEXT NOT NULL CHECK (category IN ('movie','tv','book','game')),
-    section        TEXT NOT NULL CHECK (section IN ('active','done')),
-    source         TEXT NOT NULL,
-    external_id    TEXT,
-    title          TEXT NOT NULL,
-    subtitle       TEXT,
-    summary        TEXT,
-    image_url      TEXT,
-    release_date   TEXT,
-    status         TEXT,
-    extra          TEXT,
-    rating         INTEGER NOT NULL DEFAULT 0 CHECK (rating BETWEEN 0 AND 10),
-    added_at       TEXT NOT NULL,
-    updated_at     TEXT NOT NULL,
-    last_refreshed TEXT,
-    UNIQUE (category, source, external_id)
-);
-CREATE INDEX IF NOT EXISTS idx_items_cat_section ON items (category, section);
+/// Static description of one category's table.
+pub struct CategoryDef {
+    pub key: &'static str,
+    pub table: &'static str,
+    /// Column holding the date the item was watched, read, or played.
+    pub date_col: &'static str,
+    pub sections: &'static [&'static str],
+    pub has_status: bool,
+    extra_cols: &'static str,
+}
 
-CREATE TABLE IF NOT EXISTS episodes (
-    id          INTEGER PRIMARY KEY AUTOINCREMENT,
-    item_id     INTEGER NOT NULL REFERENCES items (id) ON DELETE CASCADE,
-    external_id TEXT,
-    season      INTEGER NOT NULL,
-    number      INTEGER,
-    name        TEXT,
-    airdate     TEXT,
-    airstamp    TEXT,
-    runtime     INTEGER,
-    summary     TEXT,
-    image_url   TEXT,
-    watched     INTEGER NOT NULL DEFAULT 0,
-    watched_at  TEXT,
-    UNIQUE (item_id, external_id)
-);
-CREATE INDEX IF NOT EXISTS idx_episodes_item ON episodes (item_id, season, number);
-"#;
+static MOVIE: CategoryDef = CategoryDef {
+    key: "movie",
+    table: "movies",
+    date_col: "watched_at",
+    sections: &["active", "done"],
+    has_status: true,
+    extra_cols: "status TEXT, watched_at TEXT",
+};
 
-const SCHEMA_V2: &str = r#"
-CREATE TABLE IF NOT EXISTS series (
+static TV: CategoryDef = CategoryDef {
+    key: "tv",
+    table: "shows",
+    date_col: "completed_at",
+    sections: &["active", "done"],
+    has_status: true,
+    extra_cols: "status TEXT, completed_at TEXT",
+};
+
+static BOOK: CategoryDef = CategoryDef {
+    key: "book",
+    table: "books",
+    date_col: "read_at",
+    sections: &["active", "done"],
+    has_status: false,
+    extra_cols: "series_id INTEGER REFERENCES book_series (id) ON DELETE SET NULL, \
+                 series_position REAL, read_at TEXT",
+};
+
+static GAME: CategoryDef = CategoryDef {
+    key: "game",
+    table: "games",
+    date_col: "played_at",
+    sections: &["active", "todo", "done"],
+    has_status: false,
+    extra_cols: "played_at TEXT",
+};
+
+static CATEGORIES: [&CategoryDef; 4] = [&MOVIE, &TV, &BOOK, &GAME];
+
+pub fn category_def(category: &str) -> AppResult<&'static CategoryDef> {
+    CATEGORIES
+        .iter()
+        .copied()
+        .find(|d| d.key == category)
+        .ok_or_else(|| AppError::Msg(format!("Unknown category '{category}'")))
+}
+
+const COMMON_COLS: &str = "section, sort_order, source, external_id, title, subtitle, summary, image_url, \
+    release_date, extra, rating, added_at, updated_at, last_refreshed";
+
+fn item_table_sql(def: &CategoryDef) -> String {
+    let sections = def.sections.iter().map(|s| format!("'{s}'")).collect::<Vec<_>>().join(",");
+    let (table, extra_cols) = (def.table, def.extra_cols);
+    format!(
+        "CREATE TABLE IF NOT EXISTS {table} (
+            id             INTEGER PRIMARY KEY AUTOINCREMENT,
+            section        TEXT NOT NULL CHECK (section IN ({sections})),
+            sort_order     INTEGER NOT NULL DEFAULT 0,
+            source         TEXT NOT NULL,
+            external_id    TEXT,
+            title          TEXT NOT NULL,
+            subtitle       TEXT,
+            summary        TEXT,
+            image_url      TEXT,
+            release_date   TEXT,
+            extra          TEXT,
+            rating         INTEGER NOT NULL DEFAULT 0 CHECK (rating BETWEEN 0 AND 10),
+            added_at       TEXT NOT NULL,
+            updated_at     TEXT NOT NULL,
+            last_refreshed TEXT,
+            {extra_cols},
+            UNIQUE (source, external_id)
+        );
+        CREATE INDEX IF NOT EXISTS idx_{table}_section ON {table} (section, sort_order);"
+    )
+}
+
+fn episodes_table_sql(name: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {name} (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            item_id     INTEGER NOT NULL REFERENCES shows (id) ON DELETE CASCADE,
+            external_id TEXT,
+            season      INTEGER NOT NULL,
+            number      INTEGER,
+            name        TEXT,
+            airdate     TEXT,
+            airstamp    TEXT,
+            runtime     INTEGER,
+            summary     TEXT,
+            image_url   TEXT,
+            watched     INTEGER NOT NULL DEFAULT 0,
+            watched_at  TEXT,
+            UNIQUE (item_id, external_id)
+        );"
+    )
+}
+
+const EPISODES_INDEX: &str = "CREATE INDEX IF NOT EXISTS idx_episodes_item ON episodes (item_id, season, number);";
+
+const BOOK_SERIES_SQL: &str = "CREATE TABLE IF NOT EXISTS book_series (
     id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    category   TEXT NOT NULL,
     title      TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_series_category ON series (category);
-"#;
+);";
+
+fn category_tables_sql() -> String {
+    let mut sql = String::from(BOOK_SERIES_SQL);
+    for def in CATEGORIES {
+        sql.push_str(&item_table_sql(def));
+    }
+    sql.push_str("CREATE INDEX IF NOT EXISTS idx_books_series ON books (series_id);");
+    sql
+}
+
+fn schema_sql() -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         {}{}{}",
+        category_tables_sql(),
+        episodes_table_sql("episodes"),
+        EPISODES_INDEX
+    )
+}
 
 pub fn now_str() -> String {
     Utc::now().to_rfc3339()
@@ -84,23 +166,144 @@ fn has_column(conn: &Connection, table: &str, col: &str) -> AppResult<bool> {
     Ok(cols.iter().any(|c| c == col))
 }
 
+fn table_exists(conn: &Connection, table: &str) -> AppResult<bool> {
+    let n: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+        [table],
+        |r| r.get(0),
+    )?;
+    Ok(n > 0)
+}
+
 pub fn open(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(path)?;
-    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
-    conn.execute_batch(SCHEMA)?;
-
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    if version < 2 {
-        conn.execute_batch(SCHEMA_V2)?;
-        if !has_column(&conn, "items", "series_id")? {
-            conn.execute_batch("ALTER TABLE items ADD COLUMN series_id INTEGER REFERENCES series (id) ON DELETE SET NULL;")?;
-        }
-        if !has_column(&conn, "items", "series_position")? {
-            conn.execute_batch("ALTER TABLE items ADD COLUMN series_position REAL;")?;
-        }
-        conn.execute_batch("CREATE INDEX IF NOT EXISTS idx_items_series ON items (series_id); PRAGMA user_version = 2;")?;
+    if version < SCHEMA_VERSION && table_exists(&conn, "items")? {
+        backup_before_migration(path)?;
+        migrate_legacy(&conn)?;
     }
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    conn.execute_batch(&schema_sql())?;
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
     Ok(conn)
+}
+
+// ---------------------------------------------------------------- migration
+
+/// Copies the database file next to itself once, before the single-table layout is converted.
+fn backup_before_migration(path: &Path) -> AppResult<()> {
+    let backup = path.with_file_name("mediaspot.pre-v3-backup.db");
+    if !backup.exists() {
+        std::fs::copy(path, &backup)
+            .map_err(|e| AppError::Msg(format!("Could not back up the database before migrating: {e}")))?;
+    }
+    Ok(())
+}
+
+fn count(conn: &Connection, sql: &str) -> AppResult<i64> {
+    Ok(conn.query_row(sql, [], |r| r.get(0))?)
+}
+
+/// Splits the legacy `items` table into one table per category. Runs in a single
+/// transaction and aborts (rolling back) if any row count differs afterwards.
+fn migrate_legacy(conn: &Connection) -> AppResult<()> {
+    // Legacy versions before 2 lack the series columns.
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS series (
+            id INTEGER PRIMARY KEY AUTOINCREMENT, category TEXT NOT NULL, title TEXT NOT NULL,
+            created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+         );",
+    )?;
+    if !has_column(conn, "items", "series_id")? {
+        conn.execute_batch("ALTER TABLE items ADD COLUMN series_id INTEGER;")?;
+    }
+    if !has_column(conn, "items", "series_position")? {
+        conn.execute_batch("ALTER TABLE items ADD COLUMN series_position REAL;")?;
+    }
+
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let result = run_legacy_copy(conn);
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    result
+}
+
+fn legacy_copy_sql(def: &CategoryDef) -> String {
+    let (cols, exprs) = match def.key {
+        "movie" => ("status, watched_at", "status, NULL"),
+        "tv" => (
+            "status, completed_at",
+            "status, CASE WHEN section = 'done' THEN \
+             (SELECT MAX(e.watched_at) FROM episodes e WHERE e.item_id = items.id AND e.watched = 1) END",
+        ),
+        "book" => ("series_id, series_position, read_at", "series_id, series_position, NULL"),
+        _ => ("played_at", "NULL"),
+    };
+    format!(
+        "INSERT INTO {table} (id, {COMMON_COLS}, {cols})
+         SELECT id, section,
+                ROW_NUMBER() OVER (PARTITION BY section ORDER BY added_at DESC, id DESC) - 1,
+                source, external_id, title, subtitle, summary, image_url, release_date, extra,
+                rating, added_at, updated_at, last_refreshed, {exprs}
+         FROM items WHERE category = '{key}'",
+        table = def.table,
+        key = def.key
+    )
+}
+
+fn run_legacy_copy(conn: &Connection) -> AppResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(&category_tables_sql())?;
+    tx.execute_batch(&episodes_table_sql("episodes_v3"))?;
+
+    tx.execute_batch(
+        "INSERT INTO book_series (id, title, created_at, updated_at)
+         SELECT id, title, created_at, updated_at FROM series WHERE category = 'book';",
+    )?;
+    for def in CATEGORIES {
+        tx.execute_batch(&legacy_copy_sql(def))?;
+    }
+    tx.execute_batch(
+        "INSERT INTO episodes_v3 (id, item_id, external_id, season, number, name, airdate, airstamp,
+                                  runtime, summary, image_url, watched, watched_at)
+         SELECT id, item_id, external_id, season, number, name, airdate, airstamp,
+                runtime, summary, image_url, watched, watched_at
+         FROM episodes WHERE item_id IN (SELECT id FROM items WHERE category = 'tv');",
+    )?;
+
+    for def in CATEGORIES {
+        let old = count(&tx, &format!("SELECT COUNT(*) FROM items WHERE category = '{}'", def.key))?;
+        let new = count(&tx, &format!("SELECT COUNT(*) FROM {}", def.table))?;
+        if old != new {
+            return Err(AppError::Msg(format!(
+                "Migration check failed for {}: {old} rows before, {new} after",
+                def.table
+            )));
+        }
+    }
+    let old_eps = count(
+        &tx,
+        "SELECT COUNT(*) FROM episodes WHERE item_id IN (SELECT id FROM items WHERE category = 'tv')",
+    )?;
+    let new_eps = count(&tx, "SELECT COUNT(*) FROM episodes_v3")?;
+    let old_series = count(&tx, "SELECT COUNT(*) FROM series WHERE category = 'book'")?;
+    let new_series = count(&tx, "SELECT COUNT(*) FROM book_series")?;
+    if old_eps != new_eps || old_series != new_series {
+        return Err(AppError::Msg("Migration check failed for episodes or series".into()));
+    }
+
+    tx.execute_batch(
+        "DROP TABLE episodes;
+         ALTER TABLE episodes_v3 RENAME TO episodes;
+         DROP TABLE items;
+         DROP TABLE series;",
+    )?;
+    tx.execute_batch(EPISODES_INDEX)?;
+    if count(&tx, "SELECT COUNT(*) FROM pragma_foreign_key_check")? > 0 {
+        return Err(AppError::Msg("Migration check failed: foreign key violations".into()));
+    }
+    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.commit()?;
+    Ok(())
 }
 
 // ---------------------------------------------------------------- settings
@@ -138,10 +341,23 @@ pub fn save_settings(conn: &Connection, s: &Settings) -> AppResult<()> {
 
 // ---------------------------------------------------------------- items
 
-const ITEM_SELECT: &str = "SELECT i.id, i.category, i.section, i.source, i.external_id, i.title, i.subtitle, \
-    i.summary, i.image_url, i.release_date, i.status, i.extra, i.rating, i.added_at, i.updated_at, \
-    i.last_refreshed, i.series_id, s.title, i.series_position \
-    FROM items i LEFT JOIN series s ON s.id = i.series_id";
+fn item_select(def: &CategoryDef) -> String {
+    let status = if def.has_status { "i.status" } else { "NULL" };
+    let (series_id, series_title, series_pos, join) = if def.key == "book" {
+        ("i.series_id", "s.title", "i.series_position", " LEFT JOIN book_series s ON s.id = i.series_id")
+    } else {
+        ("NULL", "NULL", "NULL", "")
+    };
+    format!(
+        "SELECT i.id, '{key}', i.section, i.source, i.external_id, i.title, i.subtitle, i.summary, \
+         i.image_url, i.release_date, {status}, i.extra, i.rating, i.added_at, i.updated_at, \
+         i.last_refreshed, {series_id}, {series_title}, {series_pos}, i.{date} \
+         FROM {table} i{join}",
+        key = def.key,
+        date = def.date_col,
+        table = def.table
+    )
+}
 
 fn row_to_item(r: &Row) -> rusqlite::Result<Item> {
     let extra: Option<String> = r.get(11)?;
@@ -167,6 +383,7 @@ fn row_to_item(r: &Row) -> rusqlite::Result<Item> {
         series_id: r.get(16)?,
         series_title: r.get(17)?,
         series_position: r.get(18)?,
+        completed_at: r.get(19)?,
         tv: None,
     })
 }
@@ -179,25 +396,28 @@ fn attach_tv(conn: &Connection, item: &mut Item) -> AppResult<()> {
     Ok(())
 }
 
-pub fn get_item(conn: &Connection, id: i64) -> AppResult<Item> {
+pub fn get_item(conn: &Connection, category: &str, id: i64) -> AppResult<Item> {
+    let def = category_def(category)?;
     let mut item = conn
-        .query_row(&format!("{ITEM_SELECT} WHERE i.id = ?1"), [id], row_to_item)
+        .query_row(&format!("{} WHERE i.id = ?1", item_select(def)), [id], row_to_item)
         .optional()?
         .ok_or_else(not_found)?;
     attach_tv(conn, &mut item)?;
     Ok(item)
 }
 
-/// Items of a category. `only_ungrouped` excludes items that belong to a series.
+/// Items of a category in manual order. `only_ungrouped` excludes books that belong to a series.
 pub fn list_items_raw(conn: &Connection, category: &str, section: Option<&str>, only_ungrouped: bool) -> AppResult<Vec<Item>> {
+    let def = category_def(category)?;
+    let ungrouped = if def.key == "book" { "i.series_id IS NULL" } else { "1" };
     let sql = format!(
-        "{ITEM_SELECT} WHERE i.category = ?1 AND (?2 IS NULL OR i.section = ?2)
-           AND (?3 = 0 OR i.series_id IS NULL)
-         ORDER BY i.added_at DESC, i.id DESC"
+        "{} WHERE (?1 IS NULL OR i.section = ?1) AND (?2 = 0 OR {ungrouped})
+         ORDER BY i.sort_order, i.id DESC",
+        item_select(def)
     );
     let mut stmt = conn.prepare(&sql)?;
     let items = stmt
-        .query_map(params![category, section, only_ungrouped as i64], row_to_item)?
+        .query_map(params![section, only_ungrouped as i64], row_to_item)?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(items)
 }
@@ -211,10 +431,11 @@ pub fn list_items(conn: &Connection, category: &str, only_ungrouped: bool) -> Ap
 }
 
 pub fn find_existing(conn: &Connection, category: &str, source: &str, external_id: &str) -> AppResult<Option<i64>> {
+    let def = category_def(category)?;
     Ok(conn
         .query_row(
-            "SELECT id FROM items WHERE category = ?1 AND source = ?2 AND external_id = ?3",
-            params![category, source, external_id],
+            &format!("SELECT id FROM {} WHERE source = ?1 AND external_id = ?2", def.table),
+            params![source, external_id],
             |r| r.get(0),
         )
         .optional()?)
@@ -224,6 +445,29 @@ fn series_position_of(d: &ItemData) -> Option<f64> {
     d.extra.get("seriesPosition").and_then(|v| v.as_f64())
 }
 
+fn check_section(def: &CategoryDef, section: &str) -> AppResult<()> {
+    if def.sections.contains(&section) {
+        Ok(())
+    } else {
+        Err(AppError::Msg(format!("Unknown section '{section}' for {}", def.key)))
+    }
+}
+
+/// Writes the columns that only some categories have.
+fn set_specifics(conn: &Connection, def: &CategoryDef, id: i64, d: &ItemData) -> AppResult<()> {
+    if def.has_status {
+        conn.execute(&format!("UPDATE {} SET status = ?1 WHERE id = ?2", def.table), params![d.status, id])?;
+    }
+    if def.key == "book" {
+        conn.execute(
+            "UPDATE books SET series_position = COALESCE(?1, series_position) WHERE id = ?2",
+            params![series_position_of(d), id],
+        )?;
+    }
+    Ok(())
+}
+
+/// New items go to the top of their section.
 pub fn insert_item(
     conn: &Connection,
     category: &str,
@@ -232,51 +476,138 @@ pub fn insert_item(
     external_id: Option<&str>,
     d: &ItemData,
 ) -> AppResult<i64> {
+    let def = category_def(category)?;
+    check_section(def, section)?;
+    let tx = conn.unchecked_transaction()?;
     let now = now_str();
     let refreshed = if source == "manual" { None } else { Some(now.clone()) };
-    conn.execute(
-        "INSERT INTO items (category, section, source, external_id, title, subtitle, summary,
-                            image_url, release_date, status, extra, rating, added_at, updated_at,
-                            last_refreshed, series_position)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, 0, ?12, ?12, ?13, ?14)",
+    let order: i64 = tx.query_row(
+        &format!("SELECT COALESCE(MIN(sort_order), 1) - 1 FROM {} WHERE section = ?1", def.table),
+        [section],
+        |r| r.get(0),
+    )?;
+    tx.execute(
+        &format!(
+            "INSERT INTO {} (section, sort_order, source, external_id, title, subtitle, summary,
+                             image_url, release_date, extra, rating, added_at, updated_at, last_refreshed)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 0, ?11, ?11, ?12)",
+            def.table
+        ),
         params![
-            category, section, source, external_id, d.title, d.subtitle, d.summary,
-            d.image_url, d.release_date, d.status, d.extra.to_string(), now, refreshed,
-            series_position_of(d)
+            section, order, source, external_id, d.title, d.subtitle, d.summary,
+            d.image_url, d.release_date, d.extra.to_string(), now, refreshed
         ],
     )?;
-    Ok(conn.last_insert_rowid())
+    let id = tx.last_insert_rowid();
+    set_specifics(&tx, def, id, d)?;
+    if section == "done" {
+        tx.execute(&format!("UPDATE {} SET {} = ?1 WHERE id = ?2", def.table, def.date_col), params![now, id])?;
+    }
+    tx.commit()?;
+    Ok(id)
 }
 
-pub fn update_item_data(conn: &Connection, id: i64, d: &ItemData) -> AppResult<()> {
+pub fn update_item_data(conn: &Connection, category: &str, id: i64, d: &ItemData) -> AppResult<()> {
+    let def = category_def(category)?;
     let now = now_str();
-    conn.execute(
-        "UPDATE items SET title = ?1, subtitle = ?2, summary = ?3, image_url = ?4, release_date = ?5,
-                status = ?6, extra = ?7, updated_at = ?8, last_refreshed = ?8,
-                series_position = COALESCE(?10, series_position)
-         WHERE id = ?9",
-        params![
-            d.title, d.subtitle, d.summary, d.image_url, d.release_date, d.status,
-            d.extra.to_string(), now, id, series_position_of(d)
-        ],
-    )?;
-    Ok(())
-}
-
-pub fn set_section(conn: &Connection, id: i64, section: &str) -> AppResult<()> {
     let n = conn.execute(
-        "UPDATE items SET section = ?1, updated_at = ?2 WHERE id = ?3",
-        params![section, now_str(), id],
+        &format!(
+            "UPDATE {} SET title = ?1, subtitle = ?2, summary = ?3, image_url = ?4, release_date = ?5,
+                    extra = ?6, updated_at = ?7, last_refreshed = ?7
+             WHERE id = ?8",
+            def.table
+        ),
+        params![d.title, d.subtitle, d.summary, d.image_url, d.release_date, d.extra.to_string(), now, id],
     )?;
     if n == 0 {
         return Err(not_found());
     }
+    set_specifics(conn, def, id, d)
+}
+
+/// Where a moved item lands within its destination section.
+pub enum Place {
+    Top,
+    End,
+    /// Takes the slot of the given item; that item and those after it shift down.
+    At(i64),
+}
+
+fn section_ids(conn: &Connection, def: &CategoryDef, section: &str) -> AppResult<Vec<i64>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT id FROM {} WHERE section = ?1 ORDER BY sort_order, id DESC",
+        def.table
+    ))?;
+    let ids = stmt.query_map([section], |r| r.get(0))?.collect::<Result<Vec<i64>, _>>()?;
+    Ok(ids)
+}
+
+fn current_section(conn: &Connection, def: &CategoryDef, id: i64) -> AppResult<String> {
+    conn.query_row(&format!("SELECT section FROM {} WHERE id = ?1", def.table), [id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(not_found)
+}
+
+fn place_item(conn: &Connection, def: &CategoryDef, id: i64, section: &str, place: Place) -> AppResult<()> {
+    check_section(def, section)?;
+    let from_section = current_section(conn, def, id)?;
+    let tx = conn.unchecked_transaction()?;
+    let mut ids = section_ids(&tx, def, section)?;
+    let at = match place {
+        Place::Top => 0,
+        Place::End => ids.len(),
+        Place::At(target) => {
+            if target == id {
+                return Ok(());
+            }
+            ids.iter()
+                .position(|x| *x == target)
+                .ok_or_else(|| AppError::Msg("Drop target is not in that section".into()))?
+        }
+    };
+    if let Some(i) = ids.iter().position(|x| *x == id) {
+        ids.remove(i);
+    }
+    ids.insert(at.min(ids.len()), id);
+
+    if from_section != section {
+        let now = now_str();
+        let date = if section == "done" { Some(now.clone()) } else { None };
+        tx.execute(
+            &format!("UPDATE {} SET section = ?1, {} = ?2, updated_at = ?3 WHERE id = ?4", def.table, def.date_col),
+            params![section, date, now, id],
+        )?;
+    }
+    for (i, item_id) in ids.iter().enumerate() {
+        tx.execute(
+            &format!("UPDATE {} SET sort_order = ?1 WHERE id = ?2", def.table),
+            params![i as i64, item_id],
+        )?;
+    }
+    tx.commit()?;
     Ok(())
 }
 
-pub fn set_rating(conn: &Connection, id: i64, rating: i64) -> AppResult<()> {
+/// Moves an item to the top of another section. No-op when already there.
+pub fn set_section(conn: &Connection, category: &str, id: i64, section: &str) -> AppResult<()> {
+    let def = category_def(category)?;
+    check_section(def, section)?;
+    if current_section(conn, def, id)? == section {
+        return Ok(());
+    }
+    place_item(conn, def, id, section, Place::Top)
+}
+
+/// Drag and drop: reorder within a section or move across sections.
+pub fn move_item(conn: &Connection, category: &str, id: i64, section: &str, target: Option<i64>) -> AppResult<()> {
+    let def = category_def(category)?;
+    place_item(conn, def, id, section, target.map_or(Place::End, Place::At))
+}
+
+pub fn set_rating(conn: &Connection, category: &str, id: i64, rating: i64) -> AppResult<()> {
+    let def = category_def(category)?;
     let n = conn.execute(
-        "UPDATE items SET rating = ?1, updated_at = ?2 WHERE id = ?3",
+        &format!("UPDATE {} SET rating = ?1, updated_at = ?2 WHERE id = ?3", def.table),
         params![rating, now_str(), id],
     )?;
     if n == 0 {
@@ -285,32 +616,35 @@ pub fn set_rating(conn: &Connection, id: i64, rating: i64) -> AppResult<()> {
     Ok(())
 }
 
-pub fn delete_item(conn: &Connection, id: i64) -> AppResult<()> {
-    conn.execute("DELETE FROM items WHERE id = ?1", [id])?;
-    cleanup_empty_series(conn)?;
+pub fn delete_item(conn: &Connection, category: &str, id: i64) -> AppResult<()> {
+    let def = category_def(category)?;
+    conn.execute(&format!("DELETE FROM {} WHERE id = ?1", def.table), [id])?;
+    if def.key == "book" {
+        cleanup_empty_series(conn)?;
+    }
     Ok(())
 }
 
 // ---------------------------------------------------------------- series
 
-pub fn create_series(conn: &Connection, category: &str, title: &str) -> AppResult<i64> {
+pub fn create_series(conn: &Connection, title: &str) -> AppResult<i64> {
     let title = title.trim();
     if title.is_empty() {
         return Err(AppError::Msg("Series name is required".into()));
     }
     let now = now_str();
     conn.execute(
-        "INSERT INTO series (category, title, created_at, updated_at) VALUES (?1, ?2, ?3, ?3)",
-        params![category, title, now],
+        "INSERT INTO book_series (title, created_at, updated_at) VALUES (?1, ?2, ?2)",
+        params![title, now],
     )?;
     Ok(conn.last_insert_rowid())
 }
 
-pub fn find_series_by_title(conn: &Connection, category: &str, title: &str) -> AppResult<Option<i64>> {
+pub fn find_series_by_title(conn: &Connection, title: &str) -> AppResult<Option<i64>> {
     Ok(conn
         .query_row(
-            "SELECT id FROM series WHERE category = ?1 AND LOWER(title) = LOWER(?2)",
-            params![category, title.trim()],
+            "SELECT id FROM book_series WHERE LOWER(title) = LOWER(?1)",
+            params![title.trim()],
             |r| r.get(0),
         )
         .optional()?)
@@ -322,7 +656,7 @@ pub fn rename_series(conn: &Connection, id: i64, title: &str) -> AppResult<()> {
         return Err(AppError::Msg("Series name is required".into()));
     }
     let n = conn.execute(
-        "UPDATE series SET title = ?1, updated_at = ?2 WHERE id = ?3",
+        "UPDATE book_series SET title = ?1, updated_at = ?2 WHERE id = ?3",
         params![title, now_str(), id],
     )?;
     if n == 0 {
@@ -333,7 +667,7 @@ pub fn rename_series(conn: &Connection, id: i64, title: &str) -> AppResult<()> {
 
 pub fn set_item_series(conn: &Connection, item_id: i64, series_id: Option<i64>) -> AppResult<()> {
     let n = conn.execute(
-        "UPDATE items SET series_id = ?1, updated_at = ?2 WHERE id = ?3",
+        "UPDATE books SET series_id = ?1, updated_at = ?2 WHERE id = ?3",
         params![series_id, now_str(), item_id],
     )?;
     if n == 0 {
@@ -344,18 +678,18 @@ pub fn set_item_series(conn: &Connection, item_id: i64, series_id: Option<i64>) 
 
 pub fn delete_series(conn: &Connection, id: i64, delete_books: bool) -> AppResult<()> {
     if delete_books {
-        conn.execute("DELETE FROM items WHERE series_id = ?1", [id])?;
+        conn.execute("DELETE FROM books WHERE series_id = ?1", [id])?;
     } else {
-        conn.execute("UPDATE items SET series_id = NULL WHERE series_id = ?1", [id])?;
+        conn.execute("UPDATE books SET series_id = NULL WHERE series_id = ?1", [id])?;
     }
-    conn.execute("DELETE FROM series WHERE id = ?1", [id])?;
+    conn.execute("DELETE FROM book_series WHERE id = ?1", [id])?;
     Ok(())
 }
 
 /// Series with zero books are meaningless; drop them.
 pub fn cleanup_empty_series(conn: &Connection) -> AppResult<()> {
     conn.execute(
-        "DELETE FROM series WHERE id NOT IN (SELECT DISTINCT series_id FROM items WHERE series_id IS NOT NULL)",
+        "DELETE FROM book_series WHERE id NOT IN (SELECT DISTINCT series_id FROM books WHERE series_id IS NOT NULL)",
         [],
     )?;
     Ok(())
@@ -363,15 +697,16 @@ pub fn cleanup_empty_series(conn: &Connection) -> AppResult<()> {
 
 pub fn series_books(conn: &Connection, series_id: i64) -> AppResult<Vec<Item>> {
     let sql = format!(
-        "{ITEM_SELECT} WHERE i.series_id = ?1
-         ORDER BY (i.series_position IS NULL), i.series_position, i.release_date, i.title COLLATE NOCASE"
+        "{} WHERE i.series_id = ?1
+         ORDER BY (i.series_position IS NULL), i.series_position, i.release_date, i.title COLLATE NOCASE",
+        item_select(&BOOK)
     );
     let mut stmt = conn.prepare(&sql)?;
     let items = stmt.query_map([series_id], row_to_item)?.collect::<Result<Vec<_>, _>>()?;
     Ok(items)
 }
 
-fn summarize(id: i64, category: String, title: String, created_at: String, books: &[Item]) -> SeriesSummary {
+fn summarize(id: i64, title: String, created_at: String, books: &[Item]) -> SeriesSummary {
     let book_count = books.len() as i64;
     let read_count = books.iter().filter(|b| b.section == "done").count() as i64;
     let mut seen = HashSet::new();
@@ -383,7 +718,7 @@ fn summarize(id: i64, category: String, title: String, created_at: String, books
         .collect();
     SeriesSummary {
         id,
-        category,
+        category: "book".into(),
         title,
         section: if book_count > 0 && read_count == book_count { "done".into() } else { "active".into() },
         image_url: books.iter().find_map(|b| b.image_url.clone()),
@@ -395,31 +730,30 @@ fn summarize(id: i64, category: String, title: String, created_at: String, books
 }
 
 pub fn get_series(conn: &Connection, id: i64) -> AppResult<SeriesDetail> {
-    let (category, title, created_at): (String, String, String) = conn
+    let (title, created_at): (String, String) = conn
         .query_row(
-            "SELECT category, title, created_at FROM series WHERE id = ?1",
+            "SELECT title, created_at FROM book_series WHERE id = ?1",
             [id],
-            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()?
         .ok_or_else(|| AppError::Msg("Series not found".into()))?;
     let books = series_books(conn, id)?;
-    Ok(SeriesDetail { series: summarize(id, category, title, created_at, &books), books })
+    Ok(SeriesDetail { series: summarize(id, title, created_at, &books), books })
 }
 
 pub fn list_series(conn: &Connection, category: &str) -> AppResult<Vec<SeriesSummary>> {
-    let mut stmt = conn.prepare(
-        "SELECT id, category, title, created_at FROM series WHERE category = ?1 ORDER BY title COLLATE NOCASE",
-    )?;
+    if category != "book" {
+        return Ok(vec![]);
+    }
+    let mut stmt = conn.prepare("SELECT id, title, created_at FROM book_series ORDER BY title COLLATE NOCASE")?;
     let rows = stmt
-        .query_map([category], |r| {
-            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, String>(3)?))
-        })?
+        .query_map([], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)))?
         .collect::<Result<Vec<_>, _>>()?;
     let mut out = Vec::new();
-    for (id, cat, title, created) in rows {
+    for (id, title, created) in rows {
         let books = series_books(conn, id)?;
-        out.push(summarize(id, cat, title, created, &books));
+        out.push(summarize(id, title, created, &books));
     }
     Ok(out)
 }
@@ -478,7 +812,7 @@ pub fn list_episodes_for(conn: &Connection, item_id: i64, no_date_aired: bool) -
 
 pub fn list_episodes(conn: &Connection, item_id: i64) -> AppResult<Vec<Episode>> {
     let source: String = conn
-        .query_row("SELECT source FROM items WHERE id = ?1", [item_id], |r| r.get(0))
+        .query_row("SELECT source FROM shows WHERE id = ?1", [item_id], |r| r.get(0))
         .optional()?
         .ok_or_else(not_found)?;
     list_episodes_for(conn, item_id, source == "manual")
@@ -584,12 +918,12 @@ pub fn add_manual_episodes(conn: &Connection, item_id: i64, season: i64, count: 
 }
 
 pub fn auto_tv_section(conn: &Connection, item_id: i64, allow_reopen: bool) -> AppResult<()> {
-    let item = get_item(conn, item_id)?;
+    let item = get_item(conn, "tv", item_id)?;
     let Some(p) = item.tv.as_ref() else { return Ok(()) };
     if item.section == "active" && p.fully_complete {
-        set_section(conn, item_id, "done")?;
+        set_section(conn, "tv", item_id, "done")?;
     } else if item.section == "done" && allow_reopen && !p.fully_complete {
-        set_section(conn, item_id, "active")?;
+        set_section(conn, "tv", item_id, "active")?;
     }
     Ok(())
 }
@@ -600,23 +934,57 @@ fn air_key(e: &Episode) -> String {
     e.airstamp.clone().or_else(|| e.airdate.clone()).unwrap_or_default()
 }
 
+/// Ascending air date, with undated episodes last.
+fn air_cmp(a: &Episode, b: &Episode) -> Ordering {
+    let (ka, kb) = (air_key(a), air_key(b));
+    match (ka.is_empty(), kb.is_empty()) {
+        (true, false) => Ordering::Greater,
+        (false, true) => Ordering::Less,
+        _ => ka.cmp(&kb),
+    }
+}
+
+fn parse_ts(s: &str) -> Option<DateTime<Utc>> {
+    DateTime::parse_from_rfc3339(s).ok().map(|d| d.with_timezone(&Utc))
+}
+
+/// Most recent time any episode of the show was marked watched.
+fn last_watched(eps: &[Episode]) -> Option<DateTime<Utc>> {
+    eps.iter()
+        .filter(|e| e.watched)
+        .filter_map(|e| e.watched_at.as_deref().and_then(parse_ts))
+        .max()
+}
+
+/// Shows with a watch date come first, most recently watched first. Ties and shows
+/// without a date fall back to the next episode's air date, oldest first.
 pub fn watch_next(conn: &Connection) -> AppResult<Vec<EpisodeWithShow>> {
-    let mut out = Vec::new();
+    let mut rows: Vec<(EpisodeWithShow, Option<DateTime<Utc>>)> = Vec::new();
     for it in list_items_raw(conn, "tv", Some("active"), false)? {
         let eps = list_episodes_for(conn, it.id, it.source == "manual")?;
         let unwatched: Vec<&Episode> = eps.iter().filter(|e| e.aired && !e.watched).collect();
         if let Some(first) = unwatched.first() {
-            out.push(EpisodeWithShow {
-                episode: (*first).clone(),
-                show_id: it.id,
-                show_title: it.title.clone(),
-                show_image: it.image_url.clone(),
-                remaining: unwatched.len() as i64 - 1,
-            });
+            let last = last_watched(&eps);
+            rows.push((
+                EpisodeWithShow {
+                    episode: (*first).clone(),
+                    show_id: it.id,
+                    show_title: it.title.clone(),
+                    show_image: it.image_url.clone(),
+                    remaining: unwatched.len() as i64 - 1,
+                    last_watched_at: last.map(|d| d.to_rfc3339()),
+                },
+                last,
+            ));
         }
     }
-    out.sort_by(|a, b| air_key(&b.episode).cmp(&air_key(&a.episode)));
-    Ok(out)
+    rows.sort_by(|(a, wa), (b, wb)| match (wa, wb) {
+        (Some(x), Some(y)) if x != y => y.cmp(x),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        _ => air_cmp(&a.episode, &b.episode).then(a.show_id.cmp(&b.show_id)),
+    });
+    Ok(rows.into_iter().map(|(r, _)| r).collect())
 }
 
 pub fn upcoming(conn: &Connection) -> AppResult<Vec<EpisodeWithShow>> {
@@ -631,16 +999,10 @@ pub fn upcoming(conn: &Connection) -> AppResult<Vec<EpisodeWithShow>> {
                 show_title: it.title.clone(),
                 show_image: it.image_url.clone(),
                 remaining: future.len() as i64 - 1,
+                last_watched_at: last_watched(&eps).map(|d| d.to_rfc3339()),
             });
         }
     }
-    out.sort_by(|a, b| {
-        let (ka, kb) = (air_key(&a.episode), air_key(&b.episode));
-        match (ka.is_empty(), kb.is_empty()) {
-            (true, false) => Ordering::Greater,
-            (false, true) => Ordering::Less,
-            _ => ka.cmp(&kb),
-        }
-    });
+    out.sort_by(|a, b| air_cmp(&a.episode, &b.episode));
     Ok(out)
 }

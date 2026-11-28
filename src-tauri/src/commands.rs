@@ -15,10 +15,11 @@ fn check_category(c: &str) -> AppResult<()> {
     }
 }
 
-fn check_section(s: &str) -> AppResult<()> {
-    match s {
-        "active" | "done" => Ok(()),
-        _ => err(format!("Unknown section '{s}'")),
+fn check_section(category: &str, section: &str) -> AppResult<()> {
+    if db::category_def(category)?.sections.contains(&section) {
+        Ok(())
+    } else {
+        err(format!("Unknown section '{section}' for {category}"))
     }
 }
 
@@ -37,14 +38,14 @@ async fn fetch_details(state: &AppState, category: &str, source: &str, external_
     }
 }
 
-async fn refresh_one(state: &AppState, id: i64) -> AppResult<Item> {
-    let item = state.with_db(|c| db::get_item(c, id))?;
+async fn refresh_one(state: &AppState, category: &str, id: i64) -> AppResult<Item> {
+    let item = state.with_db(|c| db::get_item(c, category, id))?;
     let Some(ext) = item.external_id.clone().filter(|_| item.source != "manual") else {
         return err("Manually created items have no online source to refresh from.");
     };
     let data = fetch_details(state, &item.category, &item.source, &ext).await?;
     state.with_db(|c| {
-        db::update_item_data(c, id, &data)?;
+        db::update_item_data(c, &item.category, id, &data)?;
         if let Some(eps) = &data.episodes {
             let added = db::sync_episodes(c, id, eps)?;
             db::auto_tv_section(c, id, added > 0)?;
@@ -52,7 +53,7 @@ async fn refresh_one(state: &AppState, id: i64) -> AppResult<Item> {
         if item.category == "book" {
             series::auto_assign(c, id)?;
         }
-        db::get_item(c, id)
+        db::get_item(c, &item.category, id)
     })
 }
 
@@ -99,8 +100,8 @@ pub fn list_library(state: State<'_, AppState>, category: String) -> AppResult<L
 }
 
 #[tauri::command]
-pub fn get_item(state: State<'_, AppState>, id: i64) -> AppResult<Item> {
-    state.with_db(|c| db::get_item(c, id))
+pub fn get_item(state: State<'_, AppState>, category: String, id: i64) -> AppResult<Item> {
+    state.with_db(|c| db::get_item(c, &category, id))
 }
 
 #[tauri::command]
@@ -136,7 +137,7 @@ pub async fn add_from_search(
     series_id: Option<i64>,
 ) -> AppResult<Item> {
     check_category(&category)?;
-    check_section(&section)?;
+    check_section(&category, &section)?;
     if let Some(id) = state.with_db(|c| db::find_existing(c, &category, &source, &external_id))? {
         // Already in the library: if adding into a series, just attach it.
         return state.with_db(|c| {
@@ -145,7 +146,7 @@ pub async fn add_from_search(
                     db::set_item_series(c, id, Some(sid))?;
                 }
             }
-            db::get_item(c, id)
+            db::get_item(c, &category, id)
         });
     }
     let data = fetch_details(&state, &category, &source, &external_id).await?;
@@ -160,14 +161,14 @@ pub async fn add_from_search(
         if category == "book" {
             place_book(c, id, series_id)?;
         }
-        db::get_item(c, id)
+        db::get_item(c, &category, id)
     })
 }
 
 #[tauri::command]
 pub fn add_manual(state: State<'_, AppState>, input: ManualItemInput) -> AppResult<Item> {
     check_category(&input.category)?;
-    check_section(&input.section)?;
+    check_section(&input.category, &input.section)?;
     let title = input.title.trim().to_string();
     if title.is_empty() {
         return err("Title is required.");
@@ -196,36 +197,49 @@ pub fn add_manual(state: State<'_, AppState>, input: ManualItemInput) -> AppResu
         if input.category == "book" {
             place_book(c, id, input.series_id)?;
         }
-        db::get_item(c, id)
+        db::get_item(c, &input.category, id)
     })
 }
 
 #[tauri::command]
-pub fn remove_item(state: State<'_, AppState>, id: i64) -> AppResult<()> {
-    state.with_db(|c| db::delete_item(c, id))
+pub fn remove_item(state: State<'_, AppState>, category: String, id: i64) -> AppResult<()> {
+    state.with_db(|c| db::delete_item(c, &category, id))
 }
 
 #[tauri::command]
-pub fn set_section(state: State<'_, AppState>, id: i64, section: String) -> AppResult<Item> {
-    check_section(&section)?;
+pub fn set_section(state: State<'_, AppState>, category: String, id: i64, section: String) -> AppResult<Item> {
+    check_section(&category, &section)?;
     state.with_db(|c| {
-        db::set_section(c, id, &section)?;
-        db::get_item(c, id)
+        db::set_section(c, &category, id, &section)?;
+        db::get_item(c, &category, id)
     })
 }
 
+/// Drag and drop. The item takes the slot of `target_id` in `section`; without a target it goes last.
 #[tauri::command]
-pub fn set_rating(state: State<'_, AppState>, id: i64, rating: i64) -> AppResult<Item> {
+pub fn move_item(
+    state: State<'_, AppState>,
+    category: String,
+    id: i64,
+    section: String,
+    target_id: Option<i64>,
+) -> AppResult<()> {
+    check_section(&category, &section)?;
+    state.with_db(|c| db::move_item(c, &category, id, &section, target_id))
+}
+
+#[tauri::command]
+pub fn set_rating(state: State<'_, AppState>, category: String, id: i64, rating: i64) -> AppResult<Item> {
     let rating = rating.clamp(0, 10);
     state.with_db(|c| {
-        db::set_rating(c, id, rating)?;
-        db::get_item(c, id)
+        db::set_rating(c, &category, id, rating)?;
+        db::get_item(c, &category, id)
     })
 }
 
 #[tauri::command]
-pub async fn refresh_item(state: State<'_, AppState>, id: i64) -> AppResult<Item> {
-    refresh_one(&state, id).await
+pub async fn refresh_item(state: State<'_, AppState>, category: String, id: i64) -> AppResult<Item> {
+    refresh_one(&state, &category, id).await
 }
 
 // ---------------------------------------------------------------- series (books)
@@ -243,9 +257,11 @@ pub fn list_series(state: State<'_, AppState>, category: String) -> AppResult<Ve
 
 #[tauri::command]
 pub fn create_series(state: State<'_, AppState>, category: String, title: String, item_ids: Vec<i64>) -> AppResult<SeriesSummary> {
-    check_category(&category)?;
+    if category != "book" {
+        return err("Only books can be grouped into series.");
+    }
     state.with_db(|c| {
-        let sid = db::create_series(c, &category, &title)?;
+        let sid = db::create_series(c, &title)?;
         for id in &item_ids {
             db::set_item_series(c, *id, Some(sid))?;
         }
@@ -264,12 +280,9 @@ pub fn rename_series(state: State<'_, AppState>, id: i64, title: String) -> AppR
 #[tauri::command]
 pub fn add_to_series(state: State<'_, AppState>, series_id: i64, item_ids: Vec<i64>) -> AppResult<SeriesSummary> {
     state.with_db(|c| {
-        let cat = db::get_series(c, series_id)?.series.category;
+        db::get_series(c, series_id)?;
         for id in &item_ids {
-            let it = db::get_item(c, *id)?;
-            if it.category != cat {
-                return err(format!("'{}' is not a {}", it.title, cat));
-            }
+            db::get_item(c, "book", *id)?;
             db::set_item_series(c, *id, Some(series_id))?;
         }
         db::cleanup_empty_series(c)?;
@@ -282,7 +295,7 @@ pub fn remove_from_series(state: State<'_, AppState>, item_id: i64) -> AppResult
     state.with_db(|c| {
         db::set_item_series(c, item_id, None)?;
         db::cleanup_empty_series(c)?;
-        db::get_item(c, item_id)
+        db::get_item(c, "book", item_id)
     })
 }
 
@@ -303,7 +316,7 @@ pub fn set_series_read(state: State<'_, AppState>, series_id: i64, read: bool) -
     state.with_db(|c| {
         let section = if read { "done" } else { "active" };
         for b in db::series_books(c, series_id)? {
-            db::set_section(c, b.id, section)?;
+            db::set_section(c, "book", b.id, section)?;
         }
         Ok(db::get_series(c, series_id)?.series)
     })
@@ -326,7 +339,7 @@ pub fn set_episode_watched(state: State<'_, AppState>, episode_id: i64, watched:
     state.with_db(|c| {
         let item_id = db::set_episode_watched(c, episode_id, watched)?;
         db::auto_tv_section(c, item_id, !watched)?;
-        db::get_item(c, item_id)
+        db::get_item(c, "tv", item_id)
     })
 }
 
@@ -335,7 +348,7 @@ pub fn set_season_watched(state: State<'_, AppState>, item_id: i64, season: i64,
     state.with_db(|c| {
         db::set_watched_bulk(c, item_id, Some(season), watched)?;
         db::auto_tv_section(c, item_id, !watched)?;
-        db::get_item(c, item_id)
+        db::get_item(c, "tv", item_id)
     })
 }
 
@@ -344,7 +357,7 @@ pub fn mark_all_watched(state: State<'_, AppState>, item_id: i64) -> AppResult<I
     state.with_db(|c| {
         db::set_watched_bulk(c, item_id, None, true)?;
         db::auto_tv_section(c, item_id, false)?;
-        db::get_item(c, item_id)
+        db::get_item(c, "tv", item_id)
     })
 }
 
@@ -357,8 +370,8 @@ pub fn add_manual_episodes(state: State<'_, AppState>, item_id: i64, season: i64
         return err("Season must be 0 or higher.");
     }
     state.with_db(|c| {
-        let item = db::get_item(c, item_id)?;
-        if item.category != "tv" || item.source != "manual" {
+        let item = db::get_item(c, "tv", item_id)?;
+        if item.source != "manual" {
             return err("Episodes can only be added manually to manually created shows.");
         }
         db::add_manual_episodes(c, item_id, season, count)
@@ -388,7 +401,7 @@ pub async fn refresh_all_tv(state: State<'_, AppState>, stale_hours: Option<i64>
                 }
             }
         }
-        match refresh_one(&state, it.id).await {
+        match refresh_one(&state, "tv", it.id).await {
             Ok(_) => summary.refreshed += 1,
             Err(e) => {
                 summary.failed += 1;

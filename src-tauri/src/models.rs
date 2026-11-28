@@ -23,6 +23,8 @@ pub struct Item {
     pub series_id: Option<i64>,
     pub series_title: Option<String>,
     pub series_position: Option<f64>,
+    /// When the item was watched, read, or played (set on entering the done section).
+    pub completed_at: Option<String>,
     pub tv: Option<TvProgress>,
 }
 
@@ -66,6 +68,7 @@ pub struct EpisodeWithShow {
     pub show_title: String,
     pub show_image: Option<String>,
     pub remaining: i64,
+    pub last_watched_at: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]

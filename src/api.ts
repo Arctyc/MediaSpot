@@ -1,7 +1,7 @@
 import { invoke } from "@tauri-apps/api/core";
 
 export type Category = "movie" | "tv" | "book" | "game";
-export type Section = "active" | "done";
+export type Section = "todo" | "active" | "done";
 
 export interface Fact { label: string; value: string; }
 export interface Link { label: string; url: string; }
@@ -37,6 +37,8 @@ export interface Item {
   seriesId: number | null;
   seriesTitle: string | null;
   seriesPosition: number | null;
+  /** When the item was watched, read, or played. */
+  completedAt: string | null;
   tv: TvProgress | null;
 }
 
@@ -78,6 +80,7 @@ export interface EpisodeWithShow {
   showTitle: string;
   showImage: string | null;
   remaining: number;
+  lastWatchedAt: string | null;
 }
 
 export interface SearchResult {
@@ -115,15 +118,33 @@ export interface AppInfo { dbPath: string; version: string; }
 
 export const CATEGORIES: Category[] = ["movie", "tv", "book", "game"];
 
+export interface SectionDef { key: Section; label: string; }
+
 export const CATEGORY_META: Record<
   Category,
-  { label: string; noun: string; icon: string; provider: string; sections: Record<Section, string>; subtitleHint: string }
+  {
+    label: string;
+    noun: string;
+    icon: string;
+    provider: string;
+    /** In display order. */
+    sections: SectionDef[];
+    /** Label for the date an item entered its done section. */
+    doneDateLabel: string;
+    subtitleHint: string;
+  }
 > = {
-  movie: { label: "Movies", noun: "movies", icon: "🎬", provider: "TMDB", sections: { active: "To-Watch", done: "Watched" }, subtitleHint: "e.g. 2014 · Christopher Nolan" },
-  tv: { label: "TV Shows", noun: "shows", icon: "📺", provider: "TVMaze", sections: { active: "Watching", done: "Completed" }, subtitleHint: "e.g. HBO · 2011–2019" },
-  book: { label: "Books", noun: "books", icon: "📚", provider: "Hardcover", sections: { active: "Reading", done: "Completed" }, subtitleHint: "Author(s)" },
-  game: { label: "Video Games", noun: "games", icon: "🎮", provider: "IGDB", sections: { active: "Playing", done: "Completed" }, subtitleHint: "e.g. Nintendo · Switch" },
+  movie: { label: "Movies", noun: "movies", icon: "🎬", provider: "TMDB", sections: [{ key: "active", label: "To-Watch" }, { key: "done", label: "Watched" }], doneDateLabel: "Watched on", subtitleHint: "e.g. 2014 · Christopher Nolan" },
+  tv: { label: "TV Shows", noun: "shows", icon: "📺", provider: "TVMaze", sections: [{ key: "active", label: "Watching" }, { key: "done", label: "Completed" }], doneDateLabel: "Completed on", subtitleHint: "e.g. HBO · 2011–2019" },
+  book: { label: "Books", noun: "books", icon: "📚", provider: "Hardcover", sections: [{ key: "active", label: "Reading" }, { key: "done", label: "Completed" }], doneDateLabel: "Read on", subtitleHint: "Author(s)" },
+  game: { label: "Video Games", noun: "games", icon: "🎮", provider: "IGDB", sections: [{ key: "active", label: "Playing" }, { key: "todo", label: "To-Play" }, { key: "done", label: "Completed" }], doneDateLabel: "Played on", subtitleHint: "e.g. Nintendo · Switch" },
 };
+
+export const SERIES_SECTIONS: SectionDef[] = [{ key: "active", label: "To read" }, { key: "done", label: "Read" }];
+
+export function sectionLabel(category: Category, key: Section): string {
+  return CATEGORY_META[category].sections.find((s) => s.key === key)?.label ?? key;
+}
 
 export const api = {
   appInfo: () => invoke<AppInfo>("app_info"),
@@ -131,15 +152,19 @@ export const api = {
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
 
   listLibrary: (category: Category) => invoke<LibraryData>("list_library", { category }),
-  getItem: (id: number) => invoke<Item>("get_item", { id }),
+  getItem: (category: Category, id: number) => invoke<Item>("get_item", { category, id }),
   search: (category: Category, query: string) => invoke<SearchResult[]>("search", { category, query }),
   addFromSearch: (category: Category, source: string, externalId: string, section: Section, seriesId: number | null = null) =>
     invoke<Item>("add_from_search", { category, source, externalId, section, seriesId }),
   addManual: (input: ManualInput) => invoke<Item>("add_manual", { input }),
-  removeItem: (id: number) => invoke<void>("remove_item", { id }),
-  setSection: (id: number, section: Section) => invoke<Item>("set_section", { id, section }),
-  setRating: (id: number, rating: number) => invoke<Item>("set_rating", { id, rating }),
-  refreshItem: (id: number) => invoke<Item>("refresh_item", { id }),
+  removeItem: (category: Category, id: number) => invoke<void>("remove_item", { category, id }),
+  setSection: (category: Category, id: number, section: Section) =>
+    invoke<Item>("set_section", { category, id, section }),
+  /** Drop onto `targetId` to take its slot in `section`; omit the target to go last. */
+  moveItem: (category: Category, id: number, section: Section, targetId: number | null) =>
+    invoke<void>("move_item", { category, id, section, targetId }),
+  setRating: (category: Category, id: number, rating: number) => invoke<Item>("set_rating", { category, id, rating }),
+  refreshItem: (category: Category, id: number) => invoke<Item>("refresh_item", { category, id }),
 
   // series (books)
   getSeries: (id: number) => invoke<SeriesDetail>("get_series", { id }),

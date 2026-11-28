@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, EpisodeWithShow } from "../api";
-import { epCode, epDate, fmtDate } from "../utils";
+import { epCode, epDate, fmtDate, relativeDays } from "../utils";
 import Art from "./Art";
 
 interface Props { onOpen: (id: number) => void; reloadKey: number; onChanged: () => void; }
@@ -46,6 +46,7 @@ export default function WatchNext({ onOpen, reloadKey, onChanged }: Props) {
             <div className="muted small">
               Aired {fmtDate(epDate(r.episode))}
               {r.remaining > 0 && ` · ${r.remaining} more unwatched after this`}
+              {r.lastWatchedAt && ` · last watched ${relativeDays(r.lastWatchedAt)}`}
             </div>
           </div>
           <button className="btn primary" disabled={busyId !== null} onClick={() => markWatched(r)}>

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Category, CATEGORY_META, Item, LibraryData, Section, SeriesSummary } from "../api";
 import type { TvTab } from "../App";
 import SearchBar from "./SearchBar";
@@ -26,6 +26,10 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   const [refreshingAll, setRefreshingAll] = useState(false);
   const [grouping, setGrouping] = useState(false);
   const [pickerItem, setPickerItem] = useState<Item | null>(null);
+  const [dragging, setDragging] = useState(false);
+  const [overId, setOverId] = useState<number | null>(null);
+  const [overEnd, setOverEnd] = useState<Section | null>(null);
+  const dragId = useRef<number | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -69,6 +73,32 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
     }
   }
 
+  function endDrag() {
+    dragId.current = null;
+    setDragging(false);
+    setOverId(null);
+    setOverEnd(null);
+  }
+
+  /** Drops the dragged item onto `target`'s slot, or at the end of the section when there is no target. */
+  async function dropOn(section: Section, target: Item | null) {
+    const id = dragId.current;
+    endDrag();
+    if (id === null || id === target?.id) return;
+    try {
+      await api.moveItem(category, id, section, target?.id ?? null);
+      onReload();
+    } catch (e) {
+      setError(String(e));
+    }
+  }
+
+  function startDrag(id: number) {
+    dragId.current = id;
+    // Deferred so the layout change does not cancel the browser's drag.
+    window.setTimeout(() => { if (dragId.current === id) setDragging(true); }, 0);
+  }
+
   const sectionOf = (sec: Section) => ({
     series: data?.series.filter((s) => s.section === sec) ?? [],
     items: data?.items.filter((i) => i.section === sec) ?? [],
@@ -110,19 +140,29 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
 
       {tab === "library" && data && (
         <>
-          {(["active", "done"] as Section[]).map((sec) => {
+          {meta.sections.map(({ key: sec, label }, secIndex) => {
             const { series, items } = sectionOf(sec);
+            const endTile = dragging && (
+              <div
+                className={`drop-end${overEnd === sec ? " over" : ""}`}
+                onDragOver={(e) => { e.preventDefault(); e.dataTransfer.dropEffect = "move"; }}
+                onDragEnter={() => { setOverEnd(sec); setOverId(null); }}
+                onDrop={(e) => { e.preventDefault(); dropOn(sec, null); }}
+              >
+                Drop here to move to {label}
+              </div>
+            );
             return (
               <section className="library-section" key={sec}>
                 <div className="section-header">
-                  <h2>{meta.sections[sec]}</h2>
+                  <h2>{label}</h2>
                   <span className="count">{series.length + items.length}</span>
                 </div>
-                {series.length + items.length === 0 ? (
+                {series.length + items.length === 0 && !dragging ? (
                   <p className="empty">
-                    {sec === "active"
-                      ? `Nothing in ${meta.sections.active} yet. Use the search bar above to add ${meta.noun}.`
-                      : `Nothing in ${meta.sections.done} yet.`}
+                    {secIndex === 0
+                      ? `Nothing in ${label} yet. Use the search bar above to add ${meta.noun}.`
+                      : `Nothing in ${label} yet.`}
                   </p>
                 ) : (
                   <div className="card-grid">
@@ -137,8 +177,17 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
                         onChanged={onReload}
                         onError={setError}
                         onAddToSeries={category === "book" ? setPickerItem : undefined}
+                        dnd={{
+                          dragging: dragging && dragId.current === it.id,
+                          over: overId === it.id && dragId.current !== it.id,
+                          onDragStart: () => startDrag(it.id),
+                          onDragEnd: endDrag,
+                          onDragEnter: () => { setOverId(it.id); setOverEnd(null); },
+                          onDrop: () => dropOn(sec, it),
+                        }}
                       />
                     ))}
+                    {endTile}
                   </div>
                 )}
               </section>

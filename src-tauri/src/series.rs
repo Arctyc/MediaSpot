@@ -115,8 +115,8 @@ fn series_name_of(item: &Item) -> Option<String> {
 
 /// Try to place an ungrouped book into a series. Returns the series id if grouped.
 pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
-    let item = db::get_item(conn, item_id)?;
-    if item.category != "book" || item.series_id.is_some() {
+    let item = db::get_item(conn, "book", item_id)?;
+    if item.series_id.is_some() {
         return Ok(None);
     }
     let others: Vec<Item> = db::list_items_raw(conn, "book", None, false)?
@@ -126,7 +126,7 @@ pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
 
     // 1. Provider series metadata
     if let Some(name) = series_name_of(&item) {
-        if let Some(sid) = db::find_series_by_title(conn, "book", &name)? {
+        if let Some(sid) = db::find_series_by_title(conn, &name)? {
             db::set_item_series(conn, item_id, Some(sid))?;
             return Ok(Some(sid));
         }
@@ -136,7 +136,7 @@ pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
             .filter(|o| series_name_of(o).map(|n| n.eq_ignore_ascii_case(&name)).unwrap_or(false))
             .collect();
         if !mates.is_empty() {
-            let sid = db::create_series(conn, "book", &name)?;
+            let sid = db::create_series(conn, &name)?;
             db::set_item_series(conn, item_id, Some(sid))?;
             for m in mates {
                 db::set_item_series(conn, m.id, Some(sid))?;
@@ -167,7 +167,7 @@ pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
         }
     }
     if let Some((o, prefix)) = ungrouped_candidate {
-        let sid = db::create_series(conn, "book", &pretty_name(&prefix))?;
+        let sid = db::create_series(conn, &pretty_name(&prefix))?;
         db::set_item_series(conn, item_id, Some(sid))?;
         db::set_item_series(conn, o.id, Some(sid))?;
         return Ok(Some(sid));

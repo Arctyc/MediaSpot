@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, CATEGORY_META, Episode, Item, Section } from "../api";
+import { api, Category, CATEGORY_META, Episode, Item, Section, sectionLabel as labelFor } from "../api";
 import { fmtDate, fmtDateTime } from "../utils";
 import Art from "./Art";
 import StarRating from "./StarRating";
@@ -23,11 +23,12 @@ function tvStatusLine(item: Item): string | null {
 
 interface Props {
   id: number;
+  category: Category;
   onBack: () => void;
   onOpenSeries: (seriesId: number) => void;
 }
 
-export default function DetailsPage({ id, onBack, onOpenSeries }: Props) {
+export default function DetailsPage({ id, category, onBack, onOpenSeries }: Props) {
   const [item, setItem] = useState<Item | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [busy, setBusy] = useState(false);
@@ -41,13 +42,13 @@ export default function DetailsPage({ id, onBack, onOpenSeries }: Props) {
 
   const load = useCallback(async () => {
     try {
-      const it = await api.getItem(id);
+      const it = await api.getItem(category, id);
       setItem(it);
       if (it.category === "tv") await loadEpisodes();
     } catch (e) {
       setError(String(e));
     }
-  }, [id, loadEpisodes]);
+  }, [id, category, loadEpisodes]);
 
   useEffect(() => { load(); }, [load]);
 
@@ -67,17 +68,17 @@ export default function DetailsPage({ id, onBack, onOpenSeries }: Props) {
   }
 
   const meta = CATEGORY_META[item.category];
-  const other: Section = item.section === "active" ? "done" : "active";
+  const otherSections = meta.sections.filter((s) => s.key !== item.section);
   const facts = item.extra?.facts ?? [];
   const genres = item.extra?.genres ?? [];
   const links = item.extra?.links ?? [];
   const inSeries = item.category === "book" && item.seriesId != null;
   const sectionLabel = (s: Section) =>
-    inSeries ? (s === "done" ? "Read" : "Unread") : meta.sections[s];
+    inSeries ? (s === "done" ? "Read" : "Unread") : labelFor(item.category, s);
 
   function sectionChangeNotice(before: Section, after: Item) {
     if (before === after.section) return;
-    setNotice(after.section === "done" ? `🎉 Moved to ${sectionLabel("done")}.` : `Moved back to ${sectionLabel("active")}.`);
+    setNotice(after.section === "done" ? `🎉 Moved to ${sectionLabel("done")}.` : `Moved to ${sectionLabel(after.section)}.`);
   }
 
   async function applyShowUpdate(updated: Item) {
@@ -87,7 +88,7 @@ export default function DetailsPage({ id, onBack, onOpenSeries }: Props) {
   }
 
   async function rate(r: number) {
-    try { setItem(await api.setRating(id, r)); } catch (e) { setError(String(e)); }
+    try { setItem(await api.setRating(category, id, r)); } catch (e) { setError(String(e)); }
   }
 
   async function refresh() {
@@ -96,7 +97,7 @@ export default function DetailsPage({ id, onBack, onOpenSeries }: Props) {
     setError(null);
     try {
       const before = item.section;
-      const it = await api.refreshItem(id);
+      const it = await api.refreshItem(category, id);
       setItem(it);
       if (it.category === "tv") await loadEpisodes();
       if (before !== it.section) sectionChangeNotice(before, it);
@@ -108,12 +109,12 @@ export default function DetailsPage({ id, onBack, onOpenSeries }: Props) {
     }
   }
 
-  async function move() {
-    try { setItem(await api.setSection(id, other)); } catch (e) { setError(String(e)); }
+  async function move(section: Section) {
+    try { setItem(await api.setSection(category, id, section)); } catch (e) { setError(String(e)); }
   }
 
   async function remove() {
-    try { await api.removeItem(id); onBack(); } catch (e) { setError(String(e)); }
+    try { await api.removeItem(category, id); onBack(); } catch (e) { setError(String(e)); }
   }
 
   async function open(url: string) {
@@ -190,9 +191,15 @@ export default function DetailsPage({ id, onBack, onOpenSeries }: Props) {
             >
               {busy ? "Refreshing…" : "⟳ Refresh"}
             </button>
-            <button className="btn" onClick={move}>
-              {inSeries ? (item.section === "done" ? "Mark as unread" : "Mark as read") : `Move to ${meta.sections[other]}`}
-            </button>
+            {inSeries ? (
+              <button className="btn" onClick={() => move(item.section === "done" ? "active" : "done")}>
+                {item.section === "done" ? "Mark as unread" : "Mark as read"}
+              </button>
+            ) : (
+              otherSections.map((s) => (
+                <button className="btn" key={s.key} onClick={() => move(s.key)}>Move to {s.label}</button>
+              ))
+            )}
             {confirmRemove ? (
               <>
                 <button className="btn danger solid" onClick={remove}>Confirm remove</button>
@@ -202,6 +209,9 @@ export default function DetailsPage({ id, onBack, onOpenSeries }: Props) {
               <button className="btn danger" onClick={() => setConfirmRemove(true)}>Remove</button>
             )}
           </div>
+          {item.section === "done" && item.completedAt && (
+            <div className="muted small">{meta.doneDateLabel} {fmtDate(item.completedAt)}</div>
+          )}
           {item.lastRefreshed && <div className="muted small">Last refreshed {fmtDateTime(item.lastRefreshed)}</div>}
         </div>
       </div>

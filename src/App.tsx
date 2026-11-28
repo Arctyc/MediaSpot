@@ -76,8 +76,9 @@ export default function App() {
     case "item":
       content = (
         <DetailsPage
-          key={current.id}
+          key={`${current.category}-${current.id}`}
           id={current.id}
+          category={current.category}
           onBack={back}
           onOpenSeries={(sid) => push({ kind: "series", id: sid, category: current.category })}
         />

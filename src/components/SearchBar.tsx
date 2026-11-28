@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Category, CATEGORY_META, SearchResult, Section } from "../api";
+import { api, Category, CATEGORY_META, SearchResult, Section, SectionDef } from "../api";
 import Art from "./Art";
 import ManualAddDialog from "./ManualAddDialog";
 
@@ -8,12 +8,12 @@ interface Props {
   onAdded: () => void;
   /** When set, added books go straight into this series. */
   seriesId?: number;
-  sectionLabels?: Record<Section, string>;
+  sections?: SectionDef[];
 }
 
-export default function SearchBar({ category, onAdded, seriesId, sectionLabels }: Props) {
+export default function SearchBar({ category, onAdded, seriesId, sections }: Props) {
   const meta = CATEGORY_META[category];
-  const labels = sectionLabels ?? meta.sections;
+  const addTargets = sections ?? meta.sections;
   const [query, setQuery] = useState("");
   const [results, setResults] = useState<SearchResult[] | null>(null);
   const [loading, setLoading] = useState(false);
@@ -129,12 +129,16 @@ export default function SearchBar({ category, onAdded, seriesId, sectionLabels }
                   ) : (
                     <>
                       {r.inLibrary && <span className="badge">In library</span>}
-                      <button className="btn small primary" disabled={adding !== null} onClick={() => add(r, "active")}>
-                        {adding === key ? "Adding…" : `+ ${labels.active}`}
-                      </button>
-                      <button className="btn small" disabled={adding !== null} onClick={() => add(r, "done")}>
-                        + {labels.done}
-                      </button>
+                      {addTargets.map((s, i) => (
+                        <button
+                          key={s.key}
+                          className={`btn small${i === 0 ? " primary" : ""}`}
+                          disabled={adding !== null}
+                          onClick={() => add(r, s.key)}
+                        >
+                          {i === 0 && adding === key ? "Adding…" : `+ ${s.label}`}
+                        </button>
+                      ))}
                     </>
                   )}
                 </div>

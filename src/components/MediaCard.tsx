@@ -1,7 +1,16 @@
 import { ReactNode, useCallback, useRef, useState } from "react";
-import { api, CATEGORY_META, Item, Section } from "../api";
+import { api, CATEGORY_META, Item } from "../api";
 import Art from "./Art";
 import DropdownMenu from "./DropdownMenu";
+
+export interface CardDnd {
+  dragging: boolean;
+  over: boolean;
+  onDragStart: () => void;
+  onDragEnd: () => void;
+  onDragEnter: () => void;
+  onDrop: () => void;
+}
 
 interface Props {
   item: Item;
@@ -11,9 +20,11 @@ interface Props {
   onChanged: () => void;
   onError: (msg: string) => void;
   onAddToSeries?: (item: Item) => void;
+  /** Present when the card can be dragged and dropped onto. */
+  dnd?: CardDnd;
 }
 
-export default function MediaCard({ item, mode = "library", onOpen, onChanged, onError, onAddToSeries }: Props) {
+export default function MediaCard({ item, mode = "library", onOpen, onChanged, onError, onAddToSeries, dnd }: Props) {
   const meta = CATEGORY_META[item.category];
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -21,7 +32,7 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
   const btnRef = useRef<HTMLButtonElement>(null);
 
   const closeMenu = useCallback(() => { setMenuOpen(false); setConfirmRemove(false); }, []);
-  const other: Section = item.section === "active" ? "done" : "active";
+  const otherSections = meta.sections.filter((s) => s.key !== item.section);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -52,7 +63,30 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
   const position = item.seriesPosition;
 
   return (
-    <div className="card" onClick={() => onOpen(item.id)}>
+    <div
+      className={`card${dnd?.dragging ? " dragging" : ""}${dnd?.over ? " drop-target" : ""}`}
+      onClick={() => onOpen(item.id)}
+      draggable={!!dnd}
+      onDragStart={(e) => {
+        if (!dnd) return;
+        e.dataTransfer.effectAllowed = "move";
+        e.dataTransfer.setData("text/plain", String(item.id));
+        dnd.onDragStart();
+      }}
+      onDragEnd={dnd?.onDragEnd}
+      onDragOver={(e) => {
+        if (!dnd) return;
+        e.preventDefault();
+        e.dataTransfer.dropEffect = "move";
+      }}
+      onDragEnter={dnd?.onDragEnter}
+      onDrop={(e) => {
+        if (!dnd) return;
+        e.preventDefault();
+        e.stopPropagation();
+        dnd.onDrop();
+      }}
+    >
       <div className="card-art">
         <Art src={item.imageUrl} title={item.title} />
         {badge}
@@ -80,13 +114,18 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
           <button onClick={() => { closeMenu(); onOpen(item.id); }}>Open details</button>
 
           {mode === "series" ? (
-            <button disabled={busy} onClick={() => run(() => api.setSection(item.id, other))}>
+            <button
+              disabled={busy}
+              onClick={() => run(() => api.setSection(item.category, item.id, item.section === "done" ? "active" : "done"))}
+            >
               {item.section === "done" ? "Mark as unread" : "Mark as read"}
             </button>
           ) : (
-            <button disabled={busy} onClick={() => run(() => api.setSection(item.id, other))}>
-              Move to {meta.sections[other]}
-            </button>
+            otherSections.map((s) => (
+              <button key={s.key} disabled={busy} onClick={() => run(() => api.setSection(item.category, item.id, s.key))}>
+                Move to {s.label}
+              </button>
+            ))
           )}
 
           {item.category === "tv" && unwatched > 0 && (
@@ -103,13 +142,13 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
           )}
 
           {item.source !== "manual" && (
-            <button disabled={busy} onClick={() => run(() => api.refreshItem(item.id))}>
+            <button disabled={busy} onClick={() => run(() => api.refreshItem(item.category, item.id))}>
               {busy ? "Working…" : "Refresh info"}
             </button>
           )}
           <hr />
           {confirmRemove ? (
-            <button className="danger" disabled={busy} onClick={() => run(() => api.removeItem(item.id))}>
+            <button className="danger" disabled={busy} onClick={() => run(() => api.removeItem(item.category, item.id))}>
               Click again to confirm removal
             </button>
           ) : (

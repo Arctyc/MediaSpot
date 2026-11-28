@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { api, Category, CATEGORY_META, Section } from "../api";
+import { api, Category, CATEGORY_META, Section, SERIES_SECTIONS } from "../api";
 
 interface Props {
   category: Category;
@@ -58,8 +58,9 @@ export default function ManualAddDialog({ category, initialTitle, seriesId, onCl
           <label>
             Add to
             <select value={section} onChange={(e) => setSection(e.target.value as Section)}>
-              <option value="active">{seriesId ? "To read" : meta.sections.active}</option>
-              <option value="done">{seriesId ? "Read" : meta.sections.done}</option>
+              {(seriesId ? SERIES_SECTIONS : meta.sections).map((s) => (
+                <option key={s.key} value={s.key}>{s.label}</option>
+              ))}
             </select>
           </label>
           {category === "tv" && (

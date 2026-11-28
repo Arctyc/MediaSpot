@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, SeriesDetail } from "../api";
+import { api, SERIES_SECTIONS, SeriesDetail } from "../api";
 import SearchBar from "./SearchBar";
 import MediaCard from "./MediaCard";
 import { AddExistingBooksDialog, TextPromptDialog } from "./SeriesDialogs";
@@ -103,7 +103,7 @@ export default function SeriesPage({ id, onBack, onOpenBook }: Props) {
         <SearchBar
           category="book"
           seriesId={series.id}
-          sectionLabels={{ active: "To read", done: "Read" }}
+          sections={SERIES_SECTIONS}
           onAdded={load}
         />
       </header>
