@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { api, SeriesSummary } from "../api";
+import { api, SeriesSummary, seriesTerms } from "../api";
 import Art from "./Art";
 import DropdownMenu from "./DropdownMenu";
 import type { CardDnd } from "./MediaCard";
@@ -36,6 +36,7 @@ export default function SeriesCard({ series, onOpen, onChanged, onError, dnd }: 
   };
 
   const allRead = series.section === "done";
+  const terms = seriesTerms(series.category);
 
   return (
     <div
@@ -68,8 +69,8 @@ export default function SeriesCard({ series, onOpen, onChanged, onError, dnd }: 
     >
       <div className="card-art stacked">
         <Art src={series.imageUrl} title={series.title} />
-        <span className={`card-badge ${allRead ? "subtle" : ""}`} title="Books read">
-          {allRead ? "✓ All read" : `${series.readCount}/${series.bookCount} read`}
+        <span className={`card-badge ${allRead ? "subtle" : ""}`} title={`${terms.unit}s ${terms.progress}`}>
+          {allRead ? `✓ ${terms.allDone}` : `${series.readCount}/${series.bookCount} ${terms.progress}`}
         </span>
         <span className="card-kind">SERIES</span>
         {series.bookCount > 0 && (
@@ -77,29 +78,29 @@ export default function SeriesCard({ series, onOpen, onChanged, onError, dnd }: 
         )}
       </div>
       <div className="card-title" title={series.title}>{series.title}</div>
-      <div className="card-sub">{series.bookCount} book{series.bookCount === 1 ? "" : "s"}{series.authors ? ` · ${series.authors}` : ""}</div>
+      <div className="card-sub">{series.bookCount} {terms.unit}{series.bookCount === 1 ? "" : "s"}{series.authors ? ` · ${series.authors}` : ""}</div>
 
       <div className="card-controls" onClick={(e) => e.stopPropagation()}>
         <button ref={btnRef} className={`card-menu-btn ${menuOpen ? "open" : ""}`} title="Actions"
           onClick={() => (menuOpen ? closeMenu() : setMenuOpen(true))}>⋯</button>
         <DropdownMenu anchorRef={btnRef} open={menuOpen} onClose={closeMenu}>
           <button onClick={() => { closeMenu(); onOpen(series.id); }}>Open series</button>
-          <button disabled={busy} onClick={() => run(() => api.setSeriesRead(series.id, !allRead))}>
-            {allRead ? "Mark all as unread" : "Mark all as read"}
+          <button disabled={busy} onClick={() => run(() => api.setSeriesRead(series.category, series.id, !allRead))}>
+            {allRead ? `Mark all as ${terms.notDone.toLowerCase()}` : `Mark all as ${terms.done.toLowerCase()}`}
           </button>
           <button onClick={() => { closeMenu(); setRenaming(true); }}>Rename series…</button>
           <hr />
           {confirm === "ungroup" ? (
-            <button disabled={busy} onClick={() => run(() => api.ungroupSeries(series.id))}>Confirm: ungroup (keep books)</button>
+            <button disabled={busy} onClick={() => run(() => api.ungroupSeries(series.category, series.id))}>Confirm: ungroup (keep {terms.unit}s)</button>
           ) : (
             <button onClick={() => setConfirm("ungroup")}>Ungroup series</button>
           )}
           {confirm === "delete" ? (
-            <button className="danger" disabled={busy} onClick={() => run(() => api.deleteSeries(series.id))}>
-              Confirm: delete series and its {series.bookCount} books
+            <button className="danger" disabled={busy} onClick={() => run(() => api.deleteSeries(series.category, series.id))}>
+              Confirm: delete series and its {series.bookCount} {terms.unit}s
             </button>
           ) : (
-            <button className="danger" onClick={() => setConfirm("delete")}>Remove series and all its books</button>
+            <button className="danger" onClick={() => setConfirm("delete")}>Remove series and all its {terms.unit}s</button>
           )}
         </DropdownMenu>
       </div>
@@ -110,7 +111,7 @@ export default function SeriesCard({ series, onOpen, onChanged, onError, dnd }: 
           label="Series name"
           initial={series.title}
           onClose={() => setRenaming(false)}
-          onSubmit={async (name) => { setRenaming(false); await run(() => api.renameSeries(series.id, name)); }}
+          onSubmit={async (name) => { setRenaming(false); await run(() => api.renameSeries(series.category, series.id, name)); }}
         />
       )}
     </div>

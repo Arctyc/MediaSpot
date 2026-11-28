@@ -304,6 +304,13 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
   position: absolute; bottom: 12px; right: 6px; background: var(--accent); color: #fff;
   font-size: 9px; font-weight: 800; letter-spacing: 1px; padding: 2px 6px; border-radius: 4px;
 }
+.card-chip {
+  position: absolute; bottom: 12px; left: 6px; color: #fff;
+  font-size: 9px; font-weight: 800; letter-spacing: 1px; padding: 2px 6px; border-radius: 4px;
+}
+.card-chip.released { background: var(--ok); color: #06210f; }
+.card-chip.status { background: #c98a1b; }
+.card-rating.above-chip { bottom: 34px; }
 /* stacked-paper look for a series card */
 .series-card .card-art.stacked { margin-top: 8px; }
 .series-card .card-art.stacked::before,

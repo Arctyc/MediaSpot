@@ -50,18 +50,18 @@ async fn refresh_one(state: &AppState, category: &str, id: i64) -> AppResult<Ite
             let added = db::sync_episodes(c, id, eps)?;
             db::auto_tv_section(c, id, added > 0)?;
         }
-        if item.category == "book" {
-            series::auto_assign(c, id)?;
+        if series::supports(&item.category) {
+            series::auto_assign(c, &item.category, id)?;
         }
         db::get_item(c, &item.category, id)
     })
 }
 
-/// After inserting a book: attach to the requested series, or auto-detect one.
-fn place_book(c: &rusqlite::Connection, id: i64, series_id: Option<i64>) -> AppResult<()> {
+/// After inserting an item: attach to the requested series, or auto-detect one.
+fn place_in_series(c: &rusqlite::Connection, category: &str, id: i64, series_id: Option<i64>) -> AppResult<()> {
     match series_id {
-        Some(sid) => db::set_item_series(c, id, Some(sid)),
-        None => series::auto_assign(c, id).map(|_| ()),
+        Some(sid) => db::set_item_series(c, category, id, Some(sid)),
+        None => series::auto_assign(c, category, id).map(|_| ()),
     }
 }
 
@@ -84,6 +84,19 @@ pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> AppResul
         *t = None;
     }
     Ok(())
+}
+
+/// Picks the IGDB release region from the OS locale the first time, then leaves it alone.
+#[tauri::command]
+pub fn init_region(state: State<'_, AppState>, locale: String) -> AppResult<String> {
+    state.with_db(|c| {
+        let mut st = db::load_settings(c)?;
+        if st.igdb_region.is_empty() {
+            st.igdb_region = igdb::region_from_locale(&locale).to_string();
+            db::save_settings(c, &st)?;
+        }
+        Ok(st.igdb_region)
+    })
 }
 
 // ---------------------------------------------------------------- library
@@ -141,9 +154,9 @@ pub async fn add_from_search(
     if let Some(id) = state.with_db(|c| db::find_existing(c, &category, &source, &external_id))? {
         // Already in the library: if adding into a series, just attach it.
         return state.with_db(|c| {
-            if category == "book" {
+            if series::supports(&category) {
                 if let Some(sid) = series_id {
-                    db::set_item_series(c, id, Some(sid))?;
+                    db::set_item_series(c, &category, id, Some(sid))?;
                 }
             }
             db::get_item(c, &category, id)
@@ -158,8 +171,8 @@ pub async fn add_from_search(
         if category == "tv" && section == "done" {
             db::set_watched_bulk(c, id, None, true)?;
         }
-        if category == "book" {
-            place_book(c, id, series_id)?;
+        if series::supports(&category) {
+            place_in_series(c, &category, id, series_id)?;
         }
         db::get_item(c, &category, id)
     })
@@ -194,8 +207,8 @@ pub fn add_manual(state: State<'_, AppState>, input: ManualItemInput) -> AppResu
     };
     state.with_db(|c| {
         let id = db::insert_item(c, &input.category, &input.section, "manual", None, &data)?;
-        if input.category == "book" {
-            place_book(c, id, input.series_id)?;
+        if series::supports(&input.category) {
+            place_in_series(c, &input.category, id, input.series_id)?;
         }
         db::get_item(c, &input.category, id)
     })
@@ -242,11 +255,19 @@ pub async fn refresh_item(state: State<'_, AppState>, category: String, id: i64)
     refresh_one(&state, &category, id).await
 }
 
-// ---------------------------------------------------------------- series (books)
+// ---------------------------------------------------------------- series
+
+fn check_series_category(category: &str) -> AppResult<()> {
+    if series::supports(category) {
+        Ok(())
+    } else {
+        err(format!("{category} items cannot be grouped into series."))
+    }
+}
 
 #[tauri::command]
-pub fn get_series(state: State<'_, AppState>, id: i64) -> AppResult<SeriesDetail> {
-    state.with_db(|c| db::get_series(c, id))
+pub fn get_series(state: State<'_, AppState>, category: String, id: i64) -> AppResult<SeriesDetail> {
+    state.with_db(|c| db::get_series(c, &category, id))
 }
 
 #[tauri::command]
@@ -257,72 +278,71 @@ pub fn list_series(state: State<'_, AppState>, category: String) -> AppResult<Ve
 
 #[tauri::command]
 pub fn create_series(state: State<'_, AppState>, category: String, title: String, item_ids: Vec<i64>) -> AppResult<SeriesSummary> {
-    if category != "book" {
-        return err("Only books can be grouped into series.");
-    }
+    check_series_category(&category)?;
     state.with_db(|c| {
-        let sid = db::create_series(c, &title)?;
+        let sid = db::create_series(c, &category, &title, None)?;
         for id in &item_ids {
-            db::set_item_series(c, *id, Some(sid))?;
+            db::set_item_series(c, &category, *id, Some(sid))?;
         }
-        Ok(db::get_series(c, sid)?.series)
+        Ok(db::get_series(c, &category, sid)?.series)
     })
 }
 
 #[tauri::command]
-pub fn rename_series(state: State<'_, AppState>, id: i64, title: String) -> AppResult<SeriesSummary> {
+pub fn rename_series(state: State<'_, AppState>, category: String, id: i64, title: String) -> AppResult<SeriesSummary> {
     state.with_db(|c| {
-        db::rename_series(c, id, &title)?;
-        Ok(db::get_series(c, id)?.series)
+        db::rename_series(c, &category, id, &title)?;
+        Ok(db::get_series(c, &category, id)?.series)
     })
 }
 
 #[tauri::command]
-pub fn add_to_series(state: State<'_, AppState>, series_id: i64, item_ids: Vec<i64>) -> AppResult<SeriesSummary> {
+pub fn add_to_series(state: State<'_, AppState>, category: String, series_id: i64, item_ids: Vec<i64>) -> AppResult<SeriesSummary> {
     state.with_db(|c| {
-        db::get_series(c, series_id)?;
+        db::get_series(c, &category, series_id)?;
         for id in &item_ids {
-            db::get_item(c, "book", *id)?;
-            db::set_item_series(c, *id, Some(series_id))?;
+            db::get_item(c, &category, *id)?;
+            db::set_item_series(c, &category, *id, Some(series_id))?;
         }
-        db::cleanup_empty_series(c)?;
-        Ok(db::get_series(c, series_id)?.series)
+        db::cleanup_empty_series(c, &category)?;
+        Ok(db::get_series(c, &category, series_id)?.series)
     })
 }
 
 #[tauri::command]
-pub fn remove_from_series(state: State<'_, AppState>, item_id: i64) -> AppResult<Item> {
+pub fn remove_from_series(state: State<'_, AppState>, category: String, item_id: i64) -> AppResult<Item> {
     state.with_db(|c| {
-        db::set_item_series(c, item_id, None)?;
-        db::cleanup_empty_series(c)?;
-        db::get_item(c, "book", item_id)
+        db::set_item_series(c, &category, item_id, None)?;
+        db::cleanup_empty_series(c, &category)?;
+        db::get_item(c, &category, item_id)
     })
 }
 
-/// Dissolve the series; its books return to the library as individual entries.
+/// Dissolve the series; its items return to the library as individual entries.
 #[tauri::command]
-pub fn ungroup_series(state: State<'_, AppState>, series_id: i64) -> AppResult<()> {
-    state.with_db(|c| db::delete_series(c, series_id, false))
+pub fn ungroup_series(state: State<'_, AppState>, category: String, series_id: i64) -> AppResult<()> {
+    state.with_db(|c| db::delete_series(c, &category, series_id, false))
 }
 
-/// Delete the series AND all of its books.
+/// Delete the series AND all of its items.
 #[tauri::command]
-pub fn delete_series(state: State<'_, AppState>, series_id: i64) -> AppResult<()> {
-    state.with_db(|c| db::delete_series(c, series_id, true))
+pub fn delete_series(state: State<'_, AppState>, category: String, series_id: i64) -> AppResult<()> {
+    state.with_db(|c| db::delete_series(c, &category, series_id, true))
 }
 
 #[tauri::command]
-pub fn set_series_read(state: State<'_, AppState>, series_id: i64, read: bool) -> AppResult<SeriesSummary> {
+pub fn set_series_read(state: State<'_, AppState>, category: String, series_id: i64, read: bool) -> AppResult<SeriesSummary> {
     state.with_db(|c| {
         let section = if read { "done" } else { "active" };
-        db::set_series_section(c, series_id, section)?;
-        Ok(db::get_series(c, series_id)?.series)
+        db::set_series_section(c, &category, series_id, section)?;
+        Ok(db::get_series(c, &category, series_id)?.series)
     })
 }
 
 #[tauri::command]
-pub fn auto_group_books(state: State<'_, AppState>) -> AppResult<usize> {
-    state.with_db(series::auto_group_all)
+pub fn auto_group_series(state: State<'_, AppState>, category: String) -> AppResult<usize> {
+    check_series_category(&category)?;
+    state.with_db(|c| series::auto_group_all(c, &category))
 }
 
 // ---------------------------------------------------------------- TV

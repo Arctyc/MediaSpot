@@ -1,5 +1,6 @@
 import { ReactNode, useCallback, useRef, useState } from "react";
-import { api, CATEGORY_META, Item } from "../api";
+import { api, CATEGORY_META, hasSeries, Item, seriesTerms } from "../api";
+import { displaySubtitle, gameRelease } from "../utils";
 import Art from "./Art";
 import DropdownMenu from "./DropdownMenu";
 
@@ -33,6 +34,7 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
 
   const closeMenu = useCallback(() => { setMenuOpen(false); setConfirmRemove(false); }, []);
   const otherSections = meta.sections.filter((s) => s.key !== item.section);
+  const terms = seriesTerms(item.category);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -56,9 +58,13 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
   }
   if (mode === "series") {
     badge = item.section === "done"
-      ? <span className="card-badge subtle">✓ Read</span>
-      : <span className="card-badge outline">Unread</span>;
+      ? <span className="card-badge subtle">✓ {terms.done}</span>
+      : <span className="card-badge outline">{terms.notDone}</span>;
   }
+  const releaseChip = mode === "library" && item.category === "game" && item.section === "todo"
+    ? gameRelease(item).chip
+    : null;
+  const subtitle = displaySubtitle(item);
   const pct = tv && tv.aired > 0 ? Math.round((tv.watchedAired / tv.aired) * 100) : 0;
   const position = item.seriesPosition;
 
@@ -97,13 +103,16 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
         {mode === "series" && position != null && (
           <span className="card-position" title="Position in series">#{Number.isInteger(position) ? position : position.toFixed(1)}</span>
         )}
-        {item.rating > 0 && <span className="card-rating">★ {item.rating}</span>}
+        {releaseChip && (
+          <span className={`card-chip ${releaseChip.tone}`}>{releaseChip.text.toUpperCase()}</span>
+        )}
+        {item.rating > 0 && <span className={`card-rating${releaseChip ? " above-chip" : ""}`}>★ {item.rating}</span>}
         {tv && tv.aired > 0 && item.section === "active" && (
           <div className="card-progress"><div style={{ width: `${pct}%` }} /></div>
         )}
       </div>
       <div className="card-title" title={item.title}>{item.title}</div>
-      {item.subtitle && <div className="card-sub">{item.subtitle}</div>}
+      {subtitle && <div className="card-sub">{subtitle}</div>}
 
       <div className="card-controls" onClick={(e) => e.stopPropagation()}>
         <button
@@ -122,7 +131,7 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
               disabled={busy}
               onClick={() => run(() => api.setSection(item.category, item.id, item.section === "done" ? "active" : "done"))}
             >
-              {item.section === "done" ? "Mark as unread" : "Mark as read"}
+              {item.section === "done" ? terms.markNotDone : terms.markDone}
             </button>
           ) : (
             otherSections.map((s) => (
@@ -138,11 +147,11 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
             </button>
           )}
 
-          {item.category === "book" && mode === "library" && item.seriesId == null && onAddToSeries && (
+          {hasSeries(item.category) && mode === "library" && item.seriesId == null && onAddToSeries && (
             <button onClick={() => { closeMenu(); onAddToSeries(item); }}>Add to series…</button>
           )}
           {mode === "series" && (
-            <button disabled={busy} onClick={() => run(() => api.removeFromSeries(item.id))}>Remove from series</button>
+            <button disabled={busy} onClick={() => run(() => api.removeFromSeries(item.category, item.id))}>Remove from series</button>
           )}
 
           {item.source !== "manual" && (

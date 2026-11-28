@@ -175,6 +175,8 @@ pub struct Settings {
     pub igdb_client_id: String,
     pub igdb_client_secret: String,
     pub hardcover_token: String,
+    /// IGDB release region used to pick a game's release date; empty means not yet detected.
+    pub igdb_region: String,
 }
 
 #[derive(Debug, Clone, Serialize)]

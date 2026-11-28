@@ -29,7 +29,7 @@ export interface Item {
   imageUrl: string | null;
   releaseDate: string | null;
   status: string | null;
-  extra: { facts?: Fact[]; genres?: string[]; links?: Link[]; seriesName?: string | null; seriesPosition?: number | null } | null;
+  extra: { facts?: Fact[]; genres?: string[]; links?: Link[]; collections?: { key: string; name: string }[]; seriesName?: string | null; seriesPosition?: number | null; releaseLabel?: string | null; releasePrecision?: "day" | "partial" | "tbd" } | null;
   rating: number;
   addedAt: string;
   updatedAt: string;
@@ -56,7 +56,7 @@ export interface SeriesSummary {
   sortOrder: number;
 }
 
-/** A card in a library grid: a single item or a book series. */
+/** A card in a library grid: a single item or a series. */
 export interface EntryRef { kind: "item" | "series"; id: number; }
 
 export interface SeriesDetail { series: SeriesSummary; books: Item[]; }
@@ -104,6 +104,8 @@ export interface Settings {
   igdbClientId: string;
   igdbClientSecret: string;
   hardcoverToken: string;
+  /** IGDB release region key; empty until detected. */
+  igdbRegion: string;
 }
 
 export interface ManualInput {
@@ -145,7 +147,35 @@ export const CATEGORY_META: Record<
   game: { label: "Video Games", noun: "games", icon: "🎮", provider: "IGDB", sections: [{ key: "active", label: "Playing" }, { key: "todo", label: "To-Play" }, { key: "done", label: "Completed" }], doneDateLabel: "Played on", subtitleHint: "e.g. Nintendo · Switch" },
 };
 
-export const SERIES_SECTIONS: SectionDef[] = [{ key: "todo", label: "To-Read" }, { key: "active", label: "Reading" }, { key: "done", label: "Read" }];
+/** Wording for categories whose items can be grouped into series. */
+export interface SeriesTerms {
+  unit: string;
+  sections: SectionDef[];
+  done: string;
+  notDone: string;
+  progress: string;
+  allDone: string;
+  markDone: string;
+  markNotDone: string;
+}
+
+const SERIES_TERMS: Partial<Record<Category, SeriesTerms>> = {
+  book: {
+    unit: "book",
+    sections: [{ key: "todo", label: "To-Read" }, { key: "active", label: "Reading" }, { key: "done", label: "Read" }],
+    done: "Read", notDone: "Unread", progress: "read", allDone: "All read",
+    markDone: "Mark as read", markNotDone: "Mark as unread",
+  },
+  game: {
+    unit: "game",
+    sections: [{ key: "todo", label: "To-Play" }, { key: "active", label: "Playing" }, { key: "done", label: "Completed" }],
+    done: "Completed", notDone: "Not completed", progress: "completed", allDone: "All completed",
+    markDone: "Mark as completed", markNotDone: "Mark as not completed",
+  },
+};
+
+export const hasSeries = (category: Category): boolean => category in SERIES_TERMS;
+export const seriesTerms = (category: Category): SeriesTerms => SERIES_TERMS[category] ?? SERIES_TERMS.book!;
 
 export function sectionLabel(category: Category, key: Section): string {
   return CATEGORY_META[category].sections.find((s) => s.key === key)?.label ?? key;
@@ -171,18 +201,22 @@ export const api = {
   setRating: (category: Category, id: number, rating: number) => invoke<Item>("set_rating", { category, id, rating }),
   refreshItem: (category: Category, id: number) => invoke<Item>("refresh_item", { category, id }),
 
-  // series (books)
-  getSeries: (id: number) => invoke<SeriesDetail>("get_series", { id }),
+  // series (books and games)
+  initRegion: (locale: string) => invoke<string>("init_region", { locale }),
+  getSeries: (category: Category, id: number) => invoke<SeriesDetail>("get_series", { category, id }),
   listSeries: (category: Category) => invoke<SeriesSummary[]>("list_series", { category }),
   createSeries: (category: Category, title: string, itemIds: number[]) =>
     invoke<SeriesSummary>("create_series", { category, title, itemIds }),
-  renameSeries: (id: number, title: string) => invoke<SeriesSummary>("rename_series", { id, title }),
-  addToSeries: (seriesId: number, itemIds: number[]) => invoke<SeriesSummary>("add_to_series", { seriesId, itemIds }),
-  removeFromSeries: (itemId: number) => invoke<Item>("remove_from_series", { itemId }),
-  ungroupSeries: (seriesId: number) => invoke<void>("ungroup_series", { seriesId }),
-  deleteSeries: (seriesId: number) => invoke<void>("delete_series", { seriesId }),
-  setSeriesRead: (seriesId: number, read: boolean) => invoke<SeriesSummary>("set_series_read", { seriesId, read }),
-  autoGroupBooks: () => invoke<number>("auto_group_books"),
+  renameSeries: (category: Category, id: number, title: string) =>
+    invoke<SeriesSummary>("rename_series", { category, id, title }),
+  addToSeries: (category: Category, seriesId: number, itemIds: number[]) =>
+    invoke<SeriesSummary>("add_to_series", { category, seriesId, itemIds }),
+  removeFromSeries: (category: Category, itemId: number) => invoke<Item>("remove_from_series", { category, itemId }),
+  ungroupSeries: (category: Category, seriesId: number) => invoke<void>("ungroup_series", { category, seriesId }),
+  deleteSeries: (category: Category, seriesId: number) => invoke<void>("delete_series", { category, seriesId }),
+  setSeriesRead: (category: Category, seriesId: number, read: boolean) =>
+    invoke<SeriesSummary>("set_series_read", { category, seriesId, read }),
+  autoGroupSeries: (category: Category) => invoke<number>("auto_group_series", { category }),
 
   // tv
   getEpisodes: (itemId: number) => invoke<Episode[]>("get_episodes", { itemId }),

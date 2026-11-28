@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, Category, CATEGORY_META, Episode, Item, Section, sectionLabel as labelFor } from "../api";
-import { fmtDate, fmtDateTime } from "../utils";
+import { api, Category, CATEGORY_META, Episode, hasSeries, Item, Section, sectionLabel as labelFor, seriesTerms } from "../api";
+import { displaySubtitle, fmtDate, fmtDateTime } from "../utils";
 import Art from "./Art";
 import StarRating from "./StarRating";
 import EpisodeList from "./EpisodeList";
@@ -72,9 +72,10 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
   const facts = item.extra?.facts ?? [];
   const genres = item.extra?.genres ?? [];
   const links = item.extra?.links ?? [];
-  const inSeries = item.category === "book" && item.seriesId != null;
+  const inSeries = hasSeries(item.category) && item.seriesId != null;
+  const terms = seriesTerms(item.category);
   const sectionLabel = (s: Section) =>
-    inSeries ? (s === "done" ? "Read" : "Unread") : labelFor(item.category, s);
+    inSeries ? (s === "done" ? terms.done : terms.notDone) : labelFor(item.category, s);
 
   function sectionChangeNotice(before: Section, after: Item) {
     if (before === after.section) return;
@@ -153,7 +154,7 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
             )}
           </div>
           <h1 className="details-title">{item.title}</h1>
-          {item.subtitle && <div className="details-sub">{item.subtitle}</div>}
+          {displaySubtitle(item) && <div className="details-sub">{displaySubtitle(item)}</div>}
 
           <StarRating value={item.rating} onChange={rate} />
 
@@ -193,7 +194,7 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
             </button>
             {inSeries ? (
               <button className="btn" onClick={() => move(item.section === "done" ? "active" : "done")}>
-                {item.section === "done" ? "Mark as unread" : "Mark as read"}
+                {item.section === "done" ? terms.markNotDone : terms.markDone}
               </button>
             ) : (
               otherSections.map((s) => (

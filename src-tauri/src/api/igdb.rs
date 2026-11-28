@@ -91,6 +91,119 @@ fn companies(g: &Value, role: &str) -> Vec<String> {
     )
 }
 
+/// IGDB release region ids by the keys stored in settings.
+fn region_id(key: &str) -> i64 {
+    match key {
+        "eu" => 1,
+        "au" => 3,
+        "nz" => 4,
+        "jp" => 5,
+        "cn" => 6,
+        "asia" => 7,
+        "ww" => 8,
+        "kr" => 9,
+        "br" => 10,
+        _ => 2,
+    }
+}
+
+/// Maps an OS locale such as "en-US" to a region key. Defaults to North America.
+pub fn region_from_locale(locale: &str) -> &'static str {
+    let country = locale
+        .split(|c| c == '-' || c == '_')
+        .skip(1)
+        .find(|p| p.len() == 2)
+        .map(|p| p.to_uppercase())
+        .unwrap_or_default();
+    match country.as_str() {
+        "AU" => "au",
+        "NZ" => "nz",
+        "JP" => "jp",
+        "CN" => "cn",
+        "KR" => "kr",
+        "BR" => "br",
+        "HK" | "TW" | "SG" | "IN" | "TH" | "MY" | "ID" | "PH" | "VN" => "asia",
+        "GB" | "IE" | "DE" | "FR" | "ES" | "IT" | "NL" | "BE" | "LU" | "SE" | "NO" | "DK" | "FI" | "IS" | "PL"
+        | "PT" | "AT" | "CH" | "CZ" | "SK" | "HU" | "RO" | "BG" | "GR" | "HR" | "SI" | "EE" | "LV" | "LT"
+        | "UA" | "RS" | "TR" | "ZA" => "eu",
+        _ => "na",
+    }
+}
+
+/// A game's release date for one region.
+#[derive(Debug, PartialEq)]
+struct Release {
+    /// ISO date, absent when the game has no date yet.
+    date: Option<String>,
+    /// IGDB's display text such as "Mar 15, 2027", "2027" or "TBD".
+    label: Option<String>,
+    /// "day", "partial" (month, quarter or year only) or "tbd".
+    precision: &'static str,
+}
+
+fn precision_of(entry: &Value) -> &'static str {
+    match entry["date_format"].as_i64().or_else(|| entry["category"].as_i64()) {
+        Some(7) => "tbd",
+        Some(1..=6) => "partial",
+        _ => "day",
+    }
+}
+
+/// Earliest dated release in the region, falling back to worldwide, then any region.
+fn pick_release(dates: &[Value], region: i64) -> Option<Release> {
+    let in_region = |r: i64| dates.iter().filter(|d| d["region"].as_i64() == Some(r)).collect::<Vec<_>>();
+    let mut set = in_region(region);
+    if set.is_empty() {
+        set = in_region(8);
+    }
+    if set.is_empty() {
+        set = dates.iter().collect();
+    }
+    let dated = set
+        .iter()
+        .filter(|d| d["date"].as_i64().is_some())
+        .min_by_key(|d| d["date"].as_i64().unwrap_or(i64::MAX));
+    match dated {
+        Some(d) => Some(Release { date: unix_date(&d["date"]), label: s(&d["human"]), precision: precision_of(d) }),
+        None => set.first().map(|d| Release { date: None, label: s(&d["human"]), precision: "tbd" }),
+    }
+}
+
+fn status_name(g: &Value) -> Option<String> {
+    if let Some(n) = s(&g["game_status"]["status"]) {
+        return Some(n);
+    }
+    let name = match g["status"].as_i64()? {
+        0 => "Released",
+        2 => "Alpha",
+        3 => "Beta",
+        4 => "Early Access",
+        5 => "Offline",
+        6 => "Cancelled",
+        7 => "Rumored",
+        8 => "Delisted",
+        _ => return None,
+    };
+    Some(name.to_string())
+}
+
+/// Release dates, status and series collections. Optional data: failures yield `None`.
+async fn release_and_series(state: &AppState, st: &Settings, id: i64) -> Option<Value> {
+    let queries = [
+        "game_status.status,collections.id,collections.name,release_dates.date,release_dates.region,\
+         release_dates.human,release_dates.date_format",
+        "status,collections.id,collections.name,release_dates.date,release_dates.region,\
+         release_dates.human,release_dates.category",
+    ];
+    for fields in queries {
+        let body = format!("fields {fields}; where id = {id}; limit 1;");
+        if let Ok(v) = igdb_post(state, st, "games", body).await {
+            return v.get(0).cloned();
+        }
+    }
+    None
+}
+
 const STORES: &[(&str, &str)] = &[
     ("store.steampowered.com", "Steam"),
     ("gog.com", "GOG"),
@@ -176,7 +289,27 @@ pub async fn details(state: &AppState, st: &Settings, id: &str) -> AppResult<Ite
     let v = igdb_post(state, st, "games", body).await?;
     let g = v.get(0).cloned().ok_or_else(|| AppError::Msg("Game not found on IGDB".into()))?;
 
-    let date = unix_date(&g["first_release_date"]);
+    let region = region_id(&st.igdb_region);
+    let more = release_and_series(state, st, id).await.unwrap_or(Value::Null);
+    let dates = more["release_dates"].as_array().cloned().unwrap_or_default();
+    let release = pick_release(&dates, region);
+    let status = status_name(&more);
+    let first_date = unix_date(&g["first_release_date"]);
+    let date = match &release {
+        Some(r) if r.date.is_some() => r.date.clone(),
+        _ => first_date,
+    };
+    let collections: Vec<Value> = more["collections"]
+        .as_array()
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    let id = c["id"].as_i64()?;
+                    Some(json!({ "key": format!("igdb:{id}"), "name": s(&c["name"])? }))
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let devs = companies(&g, "developer");
     let pubs = companies(&g, "publisher");
     let platforms = name_list(&g["platforms"]);
@@ -184,7 +317,11 @@ pub async fn details(state: &AppState, st: &Settings, id: &str) -> AppResult<Ite
 
     let mut facts = Vec::new();
     if let Some(d) = &date {
-        facts.push(fact("Released", d.clone()));
+        let upcoming = d.as_str() > chrono::Utc::now().format("%Y-%m-%d").to_string().as_str();
+        facts.push(fact(if upcoming { "Releases" } else { "Released" }, d.clone()));
+    }
+    if let Some(st) = status.as_ref().filter(|n| n.as_str() != "Released") {
+        facts.push(fact("Status", st.clone()));
     }
     if !devs.is_empty() {
         facts.push(fact("Developer", devs.join(", ")));
@@ -207,6 +344,11 @@ pub async fn details(state: &AppState, st: &Settings, id: &str) -> AppResult<Ite
 
     let mut ex = extra(facts, dedupe(genres));
     ex["links"] = Value::Array(links_from_websites(&g));
+    ex["collections"] = Value::Array(collections);
+    if let Some(r) = &release {
+        ex["releaseLabel"] = r.label.clone().map_or(Value::Null, Value::String);
+        ex["releasePrecision"] = json!(r.precision);
+    }
 
     Ok(ItemData {
         title: s(&g["name"]).unwrap_or_else(|| "Untitled".into()),
@@ -214,8 +356,65 @@ pub async fn details(state: &AppState, st: &Settings, id: &str) -> AppResult<Ite
         summary: s(&g["summary"]).or_else(|| s(&g["storyline"])),
         image_url: cover(&g["cover"]["image_id"], "t_cover_big_2x"),
         release_date: date,
-        status: None,
+        status,
         extra: ex,
         episodes: None,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rd(region: i64, date: Option<i64>, human: &str, fmt: i64) -> Value {
+        json!({ "region": region, "date": date, "human": human, "date_format": fmt })
+    }
+
+    // 2026-03-01, 2026-06-01, 2027-01-01 (UTC midnight)
+    const MAR: i64 = 1_772_323_200;
+    const JUN: i64 = 1_780_272_000;
+    const JAN27: i64 = 1_798_761_600;
+
+    #[test]
+    fn prefers_requested_region_then_worldwide_then_any() {
+        let dates = vec![rd(1, Some(MAR), "Mar 01, 2026", 0), rd(2, Some(JUN), "Jun 01, 2026", 0), rd(8, Some(JAN27), "Jan 01, 2027", 0)];
+        assert_eq!(pick_release(&dates, 2).unwrap().date.as_deref(), Some("2026-06-01"));
+        assert_eq!(pick_release(&dates, 5).unwrap().date.as_deref(), Some("2027-01-01"));
+        let only_eu = vec![rd(1, Some(MAR), "Mar 01, 2026", 0)];
+        assert_eq!(pick_release(&only_eu, 2).unwrap().date.as_deref(), Some("2026-03-01"));
+    }
+
+    #[test]
+    fn earliest_platform_wins_within_a_region() {
+        let dates = vec![rd(2, Some(JUN), "Jun", 0), rd(2, Some(MAR), "Mar", 0)];
+        assert_eq!(pick_release(&dates, 2).unwrap().label.as_deref(), Some("Mar"));
+    }
+
+    #[test]
+    fn undated_and_partial_releases() {
+        let tbd = vec![rd(2, None, "TBD", 7)];
+        let r = pick_release(&tbd, 2).unwrap();
+        assert_eq!((r.date, r.precision), (None, "tbd"));
+        let year = vec![rd(2, Some(JAN27), "2027", 2)];
+        let r = pick_release(&year, 2).unwrap();
+        assert_eq!((r.label.as_deref(), r.precision), (Some("2027"), "partial"));
+        assert!(pick_release(&[], 2).is_none());
+    }
+
+    #[test]
+    fn locale_maps_to_region() {
+        assert_eq!(region_from_locale("en-US"), "na");
+        assert_eq!(region_from_locale("en-GB"), "eu");
+        assert_eq!(region_from_locale("de_DE"), "eu");
+        assert_eq!(region_from_locale("ja-JP"), "jp");
+        assert_eq!(region_from_locale("en"), "na");
+        assert_eq!(region_from_locale(""), "na");
+    }
+
+    #[test]
+    fn status_from_either_field_shape() {
+        assert_eq!(status_name(&json!({ "game_status": { "status": "Early Access" } })).as_deref(), Some("Early Access"));
+        assert_eq!(status_name(&json!({ "status": 4 })).as_deref(), Some("Early Access"));
+        assert_eq!(status_name(&json!({})), None);
+    }
 }

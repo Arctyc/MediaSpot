@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Category, CATEGORY_META, EntryRef, Item, LibraryData, Section, SeriesSummary } from "../api";
+import { api, Category, CATEGORY_META, EntryRef, hasSeries, Item, LibraryData, Section, SeriesSummary, seriesTerms } from "../api";
 import type { TvTab } from "../App";
 import SearchBar from "./SearchBar";
 import MediaCard, { CardDnd } from "./MediaCard";
@@ -65,8 +65,8 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
     setGrouping(true);
     setError(null);
     try {
-      const n = await api.autoGroupBooks();
-      if (n === 0) setError("No new series detected. You can group books manually from a card's ⋯ menu.");
+      const n = await api.autoGroupSeries(category);
+      if (n === 0) setError(`No new series detected. You can group ${seriesTerms(category).unit}s manually from a card's ⋯ menu.`);
       onReload();
     } catch (e) {
       setError(String(e));
@@ -139,9 +139,13 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
             </button>
           </div>
         )}
-        {category === "book" && (
+        {hasSeries(category) && (
           <div className="subtabs">
-            <span className="muted small">Series are detected from Hardcover data and similar titles. Use a card's ⋯ menu to group manually.</span>
+            <span className="muted small">
+              {category === "game"
+                ? "Series are detected from IGDB collections. Use a card's ⋯ menu to group manually."
+                : "Series are detected from Hardcover data and similar titles. Use a card's ⋯ menu to group manually."}
+            </span>
             <div className="spacer" />
             <button className="btn small" onClick={autoGroup} disabled={grouping}>
               {grouping ? "Detecting…" : "⧉ Auto-group series"}
@@ -203,7 +207,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
                           onOpen={onOpenItem}
                           onChanged={onReload}
                           onError={setError}
-                          onAddToSeries={category === "book" ? setPickerItem : undefined}
+                          onAddToSeries={hasSeries(category) ? setPickerItem : undefined}
                           dnd={cardDnd({ kind: "item", id: e.item.id }, sec)}
                         />
                       )

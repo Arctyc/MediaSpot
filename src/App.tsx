@@ -33,6 +33,7 @@ export default function App() {
   useEffect(() => {
     if (started.current) return;
     started.current = true;
+    api.initRegion(navigator.language).catch(() => {});
     setTvSyncing(true);
     api
       .refreshAllTv(12)
@@ -66,8 +67,9 @@ export default function App() {
     case "series":
       content = (
         <SeriesPage
-          key={current.id}
+          key={`${current.category}-${current.id}`}
           id={current.id}
+          category={current.category}
           onBack={back}
           onOpenBook={(id) => push({ kind: "item", id, category: current.category })}
         />

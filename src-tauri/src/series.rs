@@ -1,6 +1,9 @@
-//! Automatic book-series detection.
+//! Automatic series detection for books and games.
 //!
-//! Order of preference:
+//! Games are grouped only by IGDB collection, so entries of one series join but merely similar
+//! games do not.
+//!
+//! Book detection, in order of preference:
 //!   1. Hardcover's own series metadata (`extra.seriesName`), matched case-insensitively.
 //!   2. Title similarity: a shared leading run of words (ignoring articles/"Book 2"/numerals)
 //!      plus a matching author. e.g. "Mistborn: The Final Empire" / "Mistborn: The Well of Ascension",
@@ -113,8 +116,77 @@ fn series_name_of(item: &Item) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
-/// Try to place an ungrouped book into a series. Returns the series id if grouped.
-pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
+/// Categories whose items can be grouped into series.
+pub fn supports(category: &str) -> bool {
+    matches!(category, "book" | "game")
+}
+
+/// Try to place an ungrouped item into a series. Returns the series id if grouped.
+pub fn auto_assign(conn: &Connection, category: &str, item_id: i64) -> AppResult<Option<i64>> {
+    match category {
+        "book" => auto_assign_book(conn, item_id),
+        "game" => auto_assign_game(conn, item_id),
+        _ => Ok(None),
+    }
+}
+
+struct Collection {
+    key: String,
+    name: String,
+}
+
+fn collections_of(item: &Item) -> Vec<Collection> {
+    item.extra
+        .get("collections")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|c| {
+                    let key = c.get("key")?.as_str()?.to_string();
+                    let name = c.get("name")?.as_str()?.to_string();
+                    Some(Collection { key, name })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Games join an existing series with the same IGDB collection, or start one with another
+/// ungrouped game from that collection.
+fn auto_assign_game(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
+    let item = db::get_item(conn, "game", item_id)?;
+    if item.series_id.is_some() {
+        return Ok(None);
+    }
+    let mine = collections_of(&item);
+    for c in &mine {
+        if let Some(sid) = db::find_series_by_external_id(conn, "game", &c.key)? {
+            db::set_item_series(conn, "game", item_id, Some(sid))?;
+            return Ok(Some(sid));
+        }
+    }
+    let others: Vec<Item> = db::list_items_raw(conn, "game", None, true)?
+        .into_iter()
+        .filter(|o| o.id != item_id)
+        .collect();
+    for c in &mine {
+        let mates: Vec<&Item> = others
+            .iter()
+            .filter(|o| collections_of(o).iter().any(|x| x.key == c.key))
+            .collect();
+        if !mates.is_empty() {
+            let sid = db::create_series(conn, "game", &c.name, Some(&c.key))?;
+            db::set_item_series(conn, "game", item_id, Some(sid))?;
+            for m in mates {
+                db::set_item_series(conn, "game", m.id, Some(sid))?;
+            }
+            return Ok(Some(sid));
+        }
+    }
+    Ok(None)
+}
+
+fn auto_assign_book(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
     let item = db::get_item(conn, "book", item_id)?;
     if item.series_id.is_some() {
         return Ok(None);
@@ -126,8 +198,8 @@ pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
 
     // 1. Provider series metadata
     if let Some(name) = series_name_of(&item) {
-        if let Some(sid) = db::find_series_by_title(conn, &name)? {
-            db::set_item_series(conn, item_id, Some(sid))?;
+        if let Some(sid) = db::find_series_by_title(conn, "book", &name)? {
+            db::set_item_series(conn, "book", item_id, Some(sid))?;
             return Ok(Some(sid));
         }
         let mates: Vec<&Item> = others
@@ -136,10 +208,10 @@ pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
             .filter(|o| series_name_of(o).map(|n| n.eq_ignore_ascii_case(&name)).unwrap_or(false))
             .collect();
         if !mates.is_empty() {
-            let sid = db::create_series(conn, &name)?;
-            db::set_item_series(conn, item_id, Some(sid))?;
+            let sid = db::create_series(conn, "book", &name, None)?;
+            db::set_item_series(conn, "book", item_id, Some(sid))?;
             for m in mates {
-                db::set_item_series(conn, m.id, Some(sid))?;
+                db::set_item_series(conn, "book", m.id, Some(sid))?;
             }
             return Ok(Some(sid));
         }
@@ -159,7 +231,7 @@ pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
             continue;
         }
         if let Some(sid) = o.series_id {
-            db::set_item_series(conn, item_id, Some(sid))?;
+            db::set_item_series(conn, "book", item_id, Some(sid))?;
             return Ok(Some(sid));
         }
         if ungrouped_candidate.is_none() {
@@ -167,20 +239,20 @@ pub fn auto_assign(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
         }
     }
     if let Some((o, prefix)) = ungrouped_candidate {
-        let sid = db::create_series(conn, &pretty_name(&prefix))?;
-        db::set_item_series(conn, item_id, Some(sid))?;
-        db::set_item_series(conn, o.id, Some(sid))?;
+        let sid = db::create_series(conn, "book", &pretty_name(&prefix), None)?;
+        db::set_item_series(conn, "book", item_id, Some(sid))?;
+        db::set_item_series(conn, "book", o.id, Some(sid))?;
         return Ok(Some(sid));
     }
     Ok(None)
 }
 
-/// Run detection across every ungrouped book. Returns how many books were grouped.
-pub fn auto_group_all(conn: &Connection) -> AppResult<usize> {
-    let ids: Vec<i64> = db::list_items_raw(conn, "book", None, true)?.iter().map(|i| i.id).collect();
+/// Run detection across every ungrouped item. Returns how many items were grouped.
+pub fn auto_group_all(conn: &Connection, category: &str) -> AppResult<usize> {
+    let ids: Vec<i64> = db::list_items_raw(conn, category, None, true)?.iter().map(|i| i.id).collect();
     let mut n = 0;
     for id in ids {
-        if auto_assign(conn, id)?.is_some() {
+        if auto_assign(conn, category, id)?.is_some() {
             n += 1;
         }
     }

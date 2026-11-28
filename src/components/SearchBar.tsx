@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, Category, CATEGORY_META, SearchResult, Section, SectionDef } from "../api";
+import { api, Category, CATEGORY_META, SearchResult, Section, SectionDef, seriesTerms } from "../api";
 import Art from "./Art";
 import ManualAddDialog from "./ManualAddDialog";
 
@@ -84,7 +84,7 @@ export default function SearchBar({ category, onAdded, seriesId, sections }: Pro
           <span className="muted">🔍</span>
           <input
             value={query}
-            placeholder={seriesId ? `Search ${meta.provider} to add books to this series…` : `Search ${meta.noun} on ${meta.provider}…`}
+            placeholder={seriesId ? `Search ${meta.provider} to add ${seriesTerms(category).unit}s to this series…` : `Search ${meta.noun} on ${meta.provider}…`}
             onChange={(e) => { setQuery(e.target.value); setOpen(true); }}
             onFocus={() => setOpen(true)}
             onKeyDown={(e) => {

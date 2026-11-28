@@ -12,7 +12,7 @@ use crate::models::{
     Settings, TvProgress,
 };
 
-const SCHEMA_VERSION: i64 = 4;
+const SCHEMA_VERSION: i64 = 5;
 
 /// Static description of one category's table.
 pub struct CategoryDef {
@@ -22,6 +22,8 @@ pub struct CategoryDef {
     pub date_col: &'static str,
     pub sections: &'static [&'static str],
     pub has_status: bool,
+    /// Table of series for categories whose items can be grouped.
+    pub series_table: Option<&'static str>,
     extra_cols: &'static str,
 }
 
@@ -31,6 +33,7 @@ static MOVIE: CategoryDef = CategoryDef {
     date_col: "watched_at",
     sections: &["active", "done"],
     has_status: true,
+    series_table: None,
     extra_cols: "status TEXT, watched_at TEXT",
 };
 
@@ -40,6 +43,7 @@ static TV: CategoryDef = CategoryDef {
     date_col: "completed_at",
     sections: &["active", "done"],
     has_status: true,
+    series_table: None,
     extra_cols: "status TEXT, completed_at TEXT",
 };
 
@@ -49,6 +53,7 @@ static BOOK: CategoryDef = CategoryDef {
     date_col: "read_at",
     sections: &["active", "todo", "done"],
     has_status: false,
+    series_table: Some("book_series"),
     extra_cols: "series_id INTEGER REFERENCES book_series (id) ON DELETE SET NULL, \
                  series_position REAL, read_at TEXT",
 };
@@ -58,8 +63,10 @@ static GAME: CategoryDef = CategoryDef {
     table: "games",
     date_col: "played_at",
     sections: &["active", "todo", "done"],
-    has_status: false,
-    extra_cols: "played_at TEXT",
+    has_status: true,
+    series_table: Some("game_series"),
+    extra_cols: "status TEXT, series_id INTEGER REFERENCES game_series (id) ON DELETE SET NULL, \
+                 series_position REAL, played_at TEXT",
 };
 
 static CATEGORIES: [&CategoryDef; 4] = [&MOVIE, &TV, &BOOK, &GAME];
@@ -124,24 +131,36 @@ fn episodes_table_sql(name: &str) -> String {
 
 const EPISODES_INDEX: &str = "CREATE INDEX IF NOT EXISTS idx_episodes_item ON episodes (item_id, season, number);";
 
-const BOOK_SERIES_SQL: &str = "CREATE TABLE IF NOT EXISTS book_series (
-    id         INTEGER PRIMARY KEY AUTOINCREMENT,
-    title      TEXT NOT NULL,
-    created_at TEXT NOT NULL,
-    updated_at TEXT NOT NULL,
-    sort_order INTEGER NOT NULL DEFAULT 0
-);";
+fn series_table_sql(table: &str) -> String {
+    format!(
+        "CREATE TABLE IF NOT EXISTS {table} (
+            id          INTEGER PRIMARY KEY AUTOINCREMENT,
+            title       TEXT NOT NULL,
+            created_at  TEXT NOT NULL,
+            updated_at  TEXT NOT NULL,
+            sort_order  INTEGER NOT NULL DEFAULT 0,
+            external_id TEXT
+        );"
+    )
+}
 
 fn category_tables_sql() -> String {
-    let mut sql = String::from(BOOK_SERIES_SQL);
+    let mut sql = String::new();
+    for def in CATEGORIES {
+        if let Some(st) = def.series_table {
+            sql.push_str(&series_table_sql(st));
+        }
+    }
     for def in CATEGORIES {
         sql.push_str(&item_table_sql(def, def.table));
         sql.push_str(&format!(
             "CREATE INDEX IF NOT EXISTS idx_{t}_section ON {t} (section, sort_order);",
             t = def.table
         ));
+        if def.series_table.is_some() {
+            sql.push_str(&format!("CREATE INDEX IF NOT EXISTS idx_{t}_series ON {t} (series_id);", t = def.table));
+        }
     }
-    sql.push_str("CREATE INDEX IF NOT EXISTS idx_books_series ON books (series_id);");
     sql
 }
 
@@ -183,20 +202,23 @@ fn table_exists(conn: &Connection, table: &str) -> AppResult<bool> {
 pub fn open(path: &Path) -> AppResult<Connection> {
     let conn = Connection::open(path)?;
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0))?;
-    let mut migrated = false;
+    let mut normalize = false;
     if version < SCHEMA_VERSION && table_exists(&conn, "items")? {
         backup_before_migration(path, "v3")?;
         migrate_legacy(&conn)?;
-        migrated = true;
-    } else if version == 3 {
-        backup_before_migration(path, "v4")?;
-        migrate_v3_to_v4(&conn)?;
-        migrated = true;
+        normalize = true;
+    } else if (3..SCHEMA_VERSION).contains(&version) {
+        backup_before_migration(path, "v5")?;
+        if version == 3 {
+            migrate_v3_to_v4(&conn)?;
+            normalize = true;
+        }
+        migrate_v4_to_v5(&conn)?;
     }
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(&schema_sql())?;
     conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
-    if migrated {
+    if normalize {
         normalize_book_order(&conn)?;
     }
     Ok(conn)
@@ -250,7 +272,7 @@ fn legacy_copy_sql(def: &CategoryDef) -> String {
              (SELECT MAX(e.watched_at) FROM episodes e WHERE e.item_id = items.id AND e.watched = 1) END",
         ),
         "book" => ("series_id, series_position, read_at", "series_id, series_position, NULL"),
-        _ => ("played_at", "NULL"),
+        _ => ("status, played_at", "status, NULL"),
     };
     format!(
         "INSERT INTO {table} (id, {COMMON_COLS}, {cols})
@@ -275,6 +297,27 @@ fn migrate_v3_to_v4(conn: &Connection) -> AppResult<()> {
     result
 }
 
+/// Adds game status and series support, and an external id on series tables.
+fn migrate_v4_to_v5(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(&series_table_sql("game_series"))?;
+    for (table, col, ddl) in [
+        ("book_series", "external_id", "ALTER TABLE book_series ADD COLUMN external_id TEXT;"),
+        ("games", "status", "ALTER TABLE games ADD COLUMN status TEXT;"),
+        (
+            "games",
+            "series_id",
+            "ALTER TABLE games ADD COLUMN series_id INTEGER REFERENCES game_series (id) ON DELETE SET NULL;",
+        ),
+        ("games", "series_position", "ALTER TABLE games ADD COLUMN series_position REAL;"),
+    ] {
+        if !has_column(conn, table, col)? {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    Ok(())
+}
+
 fn run_books_rebuild(conn: &Connection) -> AppResult<()> {
     let tx = conn.unchecked_transaction()?;
     tx.execute_batch(&item_table_sql(&BOOK, "books_v4"))?;
@@ -289,7 +332,7 @@ fn run_books_rebuild(conn: &Connection) -> AppResult<()> {
     if count(&tx, "SELECT COUNT(*) FROM pragma_foreign_key_check")? > 0 {
         return Err(AppError::Msg("Migration check failed: foreign key violations".into()));
     }
-    tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    tx.execute_batch("PRAGMA user_version = 4;")?;
     tx.commit()?;
     Ok(())
 }
@@ -308,7 +351,7 @@ fn normalize_book_order(conn: &Connection) -> AppResult<()> {
                 .iter()
                 .map(|b| EntryRef { kind: EntryKind::Item, id: b.id }),
         );
-        write_entry_order(conn, &entries)?;
+        write_entry_order(conn, &BOOK, &entries)?;
     }
     Ok(())
 }
@@ -382,6 +425,7 @@ pub fn load_settings(conn: &Connection) -> AppResult<Settings> {
         igdb_client_id: get("igdb_client_id"),
         igdb_client_secret: get("igdb_client_secret"),
         hardcover_token: get("hardcover_token"),
+        igdb_region: get("igdb_region"),
     })
 }
 
@@ -391,6 +435,7 @@ pub fn save_settings(conn: &Connection, s: &Settings) -> AppResult<()> {
         ("igdb_client_id", &s.igdb_client_id),
         ("igdb_client_secret", &s.igdb_client_secret),
         ("hardcover_token", &s.hardcover_token),
+        ("igdb_region", &s.igdb_region),
     ];
     for (k, v) in pairs {
         conn.execute(
@@ -406,10 +451,14 @@ pub fn save_settings(conn: &Connection, s: &Settings) -> AppResult<()> {
 
 fn item_select(def: &CategoryDef) -> String {
     let status = if def.has_status { "i.status" } else { "NULL" };
-    let (series_id, series_title, series_pos, join) = if def.key == "book" {
-        ("i.series_id", "s.title", "i.series_position", " LEFT JOIN book_series s ON s.id = i.series_id")
-    } else {
-        ("NULL", "NULL", "NULL", "")
+    let (series_id, series_title, series_pos, join) = match def.series_table {
+        Some(st) => (
+            "i.series_id".to_string(),
+            "s.title".to_string(),
+            "i.series_position".to_string(),
+            format!(" LEFT JOIN {st} s ON s.id = i.series_id"),
+        ),
+        None => ("NULL".into(), "NULL".into(), "NULL".into(), String::new()),
     };
     format!(
         "SELECT i.id, '{key}', i.section, i.source, i.external_id, i.title, i.subtitle, i.summary, \
@@ -473,7 +522,7 @@ pub fn get_item(conn: &Connection, category: &str, id: i64) -> AppResult<Item> {
 /// Items of a category in manual order. `only_ungrouped` excludes books that belong to a series.
 pub fn list_items_raw(conn: &Connection, category: &str, section: Option<&str>, only_ungrouped: bool) -> AppResult<Vec<Item>> {
     let def = category_def(category)?;
-    let ungrouped = if def.key == "book" { "i.series_id IS NULL" } else { "1" };
+    let ungrouped = if def.series_table.is_some() { "i.series_id IS NULL" } else { "1" };
     let sql = format!(
         "{} WHERE (?1 IS NULL OR i.section = ?1) AND (?2 = 0 OR {ungrouped})
          ORDER BY i.sort_order, i.id DESC",
@@ -522,9 +571,9 @@ fn set_specifics(conn: &Connection, def: &CategoryDef, id: i64, d: &ItemData) ->
     if def.has_status {
         conn.execute(&format!("UPDATE {} SET status = ?1 WHERE id = ?2", def.table), params![d.status, id])?;
     }
-    if def.key == "book" {
+    if def.series_table.is_some() {
         conn.execute(
-            "UPDATE books SET series_position = COALESCE(?1, series_position) WHERE id = ?2",
+            &format!("UPDATE {} SET series_position = COALESCE(?1, series_position) WHERE id = ?2", def.table),
             params![series_position_of(d), id],
         )?;
     }
@@ -545,8 +594,8 @@ pub fn insert_item(
     let tx = conn.unchecked_transaction()?;
     let now = now_str();
     let refreshed = if source == "manual" { None } else { Some(now.clone()) };
-    let order: i64 = if def.key == "book" {
-        top_book_order(&tx)?
+    let order: i64 = if def.series_table.is_some() {
+        top_order(&tx, def)?
     } else {
         tx.query_row(
             &format!("SELECT COALESCE(MIN(sort_order), 1) - 1 FROM {} WHERE section = ?1", def.table),
@@ -593,11 +642,15 @@ pub fn update_item_data(conn: &Connection, category: &str, id: i64, d: &ItemData
     set_specifics(conn, def, id, d)
 }
 
-/// An order value above every book and series.
-fn top_book_order(conn: &Connection) -> AppResult<i64> {
+/// An order value above every item and series of a category.
+fn top_order(conn: &Connection, def: &CategoryDef) -> AppResult<i64> {
+    let series = def.series_table.unwrap_or(def.table);
     Ok(conn.query_row(
-        "SELECT COALESCE(MIN(so), 1) - 1 FROM
-           (SELECT sort_order AS so FROM books UNION ALL SELECT sort_order FROM book_series)",
+        &format!(
+            "SELECT COALESCE(MIN(so), 1) - 1 FROM
+               (SELECT sort_order AS so FROM {} UNION ALL SELECT sort_order FROM {series})",
+            def.table
+        ),
         [],
         |r| r.get(0),
     )?)
@@ -679,36 +732,39 @@ pub fn set_section(conn: &Connection, category: &str, id: i64, section: &str) ->
     if current_section(conn, def, id)? == section {
         return Ok(());
     }
-    if def.key == "book" {
-        let in_series: Option<i64> =
-            conn.query_row("SELECT series_id FROM books WHERE id = ?1", [id], |r| r.get(0))?;
+    if def.series_table.is_some() {
+        let in_series: Option<i64> = conn.query_row(
+            &format!("SELECT series_id FROM {} WHERE id = ?1", def.table),
+            [id],
+            |r| r.get(0),
+        )?;
         if in_series.is_some() {
             return apply_section(conn, def, id, section);
         }
-        let first = book_entries(conn, section)?.first().copied();
+        let first = series_entries(conn, def, section)?.first().copied();
         return move_entry(conn, category, EntryRef { kind: EntryKind::Item, id }, section, first);
     }
     place_item(conn, def, id, section, Place::Top)
 }
 
-/// Books and series visible in a section, in manual order.
-fn book_entries(conn: &Connection, section: &str) -> AppResult<Vec<EntryRef>> {
+/// Ungrouped items and series visible in a section, in manual order.
+fn series_entries(conn: &Connection, def: &CategoryDef, section: &str) -> AppResult<Vec<EntryRef>> {
     let mut rows: Vec<(i64, u8, i64, EntryRef)> = Vec::new();
-    for b in list_items_raw(conn, "book", Some(section), true)? {
+    for b in list_items_raw(conn, def.key, Some(section), true)? {
         rows.push((b.sort_order, 1, -b.id, EntryRef { kind: EntryKind::Item, id: b.id }));
     }
-    for s in list_series(conn, "book")?.into_iter().filter(|s| s.section == section) {
+    for s in list_series(conn, def.key)?.into_iter().filter(|s| s.section == section) {
         rows.push((s.sort_order, 0, s.id, EntryRef { kind: EntryKind::Series, id: s.id }));
     }
     rows.sort_by_key(|r| (r.0, r.1, r.2));
     Ok(rows.into_iter().map(|r| r.3).collect())
 }
 
-fn write_entry_order(conn: &Connection, entries: &[EntryRef]) -> AppResult<()> {
+fn write_entry_order(conn: &Connection, def: &CategoryDef, entries: &[EntryRef]) -> AppResult<()> {
     for (i, e) in entries.iter().enumerate() {
         let table = match e.kind {
-            EntryKind::Item => "books",
-            EntryKind::Series => "book_series",
+            EntryKind::Item => def.table,
+            EntryKind::Series => def.series_table.unwrap_or(def.table),
         };
         conn.execute(&format!("UPDATE {table} SET sort_order = ?1 WHERE id = ?2"), params![i as i64, e.id])?;
     }
@@ -716,7 +772,7 @@ fn write_entry_order(conn: &Connection, entries: &[EntryRef]) -> AppResult<()> {
 }
 
 /// Drag and drop. The dragged entry takes the slot of `target` in `section`; without a target it goes last.
-/// Books can move as single books or as whole series.
+/// Items can move singly or, in categories with series, as whole series.
 pub fn move_entry(
     conn: &Connection,
     category: &str,
@@ -726,16 +782,16 @@ pub fn move_entry(
 ) -> AppResult<()> {
     let def = category_def(category)?;
     check_section(def, section)?;
-    if def.key != "book" {
+    if def.series_table.is_none() {
         if dragged.kind != EntryKind::Item || target.is_some_and(|t| t.kind != EntryKind::Item) {
-            return Err(AppError::Msg("Only books can be grouped into series".into()));
+            return Err(AppError::Msg("This category has no series".into()));
         }
         let place = target.map_or(Place::End, |t| Place::At(t.id));
         return place_item(conn, def, dragged.id, section, place);
     }
 
     let tx = conn.unchecked_transaction()?;
-    let mut entries = book_entries(&tx, section)?;
+    let mut entries = series_entries(&tx, def, section)?;
     let at = match target {
         None => entries.len(),
         Some(t) if t == dragged => return Ok(()),
@@ -756,23 +812,24 @@ pub fn move_entry(
             }
         }
         EntryKind::Series => {
-            for b in series_books(&tx, dragged.id)? {
+            for b in series_books(&tx, category, dragged.id)? {
                 if b.section != section {
                     apply_section(&tx, def, b.id, section)?;
                 }
             }
         }
     }
-    write_entry_order(&tx, &entries)?;
+    write_entry_order(&tx, def, &entries)?;
     tx.commit()?;
     Ok(())
 }
 
 /// Moves a whole series to the top of a section.
-pub fn set_series_section(conn: &Connection, series_id: i64, section: &str) -> AppResult<()> {
-    let first = book_entries(conn, section)?.first().copied();
+pub fn set_series_section(conn: &Connection, category: &str, series_id: i64, section: &str) -> AppResult<()> {
+    let def = category_def(category)?;
+    let first = series_entries(conn, def, section)?.first().copied();
     let dragged = EntryRef { kind: EntryKind::Series, id: series_id };
-    move_entry(conn, "book", dragged, section, first)
+    move_entry(conn, category, dragged, section, first)
 }
 
 pub fn set_rating(conn: &Connection, category: &str, id: i64, rating: i64) -> AppResult<()> {
@@ -790,45 +847,67 @@ pub fn set_rating(conn: &Connection, category: &str, id: i64, rating: i64) -> Ap
 pub fn delete_item(conn: &Connection, category: &str, id: i64) -> AppResult<()> {
     let def = category_def(category)?;
     conn.execute(&format!("DELETE FROM {} WHERE id = ?1", def.table), [id])?;
-    if def.key == "book" {
-        cleanup_empty_series(conn)?;
+    if def.series_table.is_some() {
+        cleanup_empty_series(conn, category)?;
     }
     Ok(())
 }
 
 // ---------------------------------------------------------------- series
 
-pub fn create_series(conn: &Connection, title: &str) -> AppResult<i64> {
+fn series_def(category: &str) -> AppResult<(&'static CategoryDef, &'static str)> {
+    let def = category_def(category)?;
+    let table = def
+        .series_table
+        .ok_or_else(|| AppError::Msg(format!("{category} items cannot be grouped into series")))?;
+    Ok((def, table))
+}
+
+/// `external_id` is a provider key that lets later additions find the same series.
+pub fn create_series(conn: &Connection, category: &str, title: &str, external_id: Option<&str>) -> AppResult<i64> {
+    let (def, table) = series_def(category)?;
     let title = title.trim();
     if title.is_empty() {
         return Err(AppError::Msg("Series name is required".into()));
     }
     let now = now_str();
-    let order = top_book_order(conn)?;
+    let order = top_order(conn, def)?;
     conn.execute(
-        "INSERT INTO book_series (title, created_at, updated_at, sort_order) VALUES (?1, ?2, ?2, ?3)",
-        params![title, now, order],
+        &format!(
+            "INSERT INTO {table} (title, created_at, updated_at, sort_order, external_id)
+             VALUES (?1, ?2, ?2, ?3, ?4)"
+        ),
+        params![title, now, order, external_id],
     )?;
     Ok(conn.last_insert_rowid())
 }
 
-pub fn find_series_by_title(conn: &Connection, title: &str) -> AppResult<Option<i64>> {
+pub fn find_series_by_title(conn: &Connection, category: &str, title: &str) -> AppResult<Option<i64>> {
+    let (_, table) = series_def(category)?;
     Ok(conn
         .query_row(
-            "SELECT id FROM book_series WHERE LOWER(title) = LOWER(?1)",
+            &format!("SELECT id FROM {table} WHERE LOWER(title) = LOWER(?1)"),
             params![title.trim()],
             |r| r.get(0),
         )
         .optional()?)
 }
 
-pub fn rename_series(conn: &Connection, id: i64, title: &str) -> AppResult<()> {
+pub fn find_series_by_external_id(conn: &Connection, category: &str, external_id: &str) -> AppResult<Option<i64>> {
+    let (_, table) = series_def(category)?;
+    Ok(conn
+        .query_row(&format!("SELECT id FROM {table} WHERE external_id = ?1"), [external_id], |r| r.get(0))
+        .optional()?)
+}
+
+pub fn rename_series(conn: &Connection, category: &str, id: i64, title: &str) -> AppResult<()> {
+    let (_, table) = series_def(category)?;
     let title = title.trim();
     if title.is_empty() {
         return Err(AppError::Msg("Series name is required".into()));
     }
     let n = conn.execute(
-        "UPDATE book_series SET title = ?1, updated_at = ?2 WHERE id = ?3",
+        &format!("UPDATE {table} SET title = ?1, updated_at = ?2 WHERE id = ?3"),
         params![title, now_str(), id],
     )?;
     if n == 0 {
@@ -837,9 +916,10 @@ pub fn rename_series(conn: &Connection, id: i64, title: &str) -> AppResult<()> {
     Ok(())
 }
 
-pub fn set_item_series(conn: &Connection, item_id: i64, series_id: Option<i64>) -> AppResult<()> {
+pub fn set_item_series(conn: &Connection, category: &str, item_id: i64, series_id: Option<i64>) -> AppResult<()> {
+    let (def, _) = series_def(category)?;
     let n = conn.execute(
-        "UPDATE books SET series_id = ?1, updated_at = ?2 WHERE id = ?3",
+        &format!("UPDATE {} SET series_id = ?1, updated_at = ?2 WHERE id = ?3", def.table),
         params![series_id, now_str(), item_id],
     )?;
     if n == 0 {
@@ -848,37 +928,44 @@ pub fn set_item_series(conn: &Connection, item_id: i64, series_id: Option<i64>) 
     Ok(())
 }
 
-pub fn delete_series(conn: &Connection, id: i64, delete_books: bool) -> AppResult<()> {
-    if delete_books {
-        conn.execute("DELETE FROM books WHERE series_id = ?1", [id])?;
+pub fn delete_series(conn: &Connection, category: &str, id: i64, delete_items: bool) -> AppResult<()> {
+    let (def, table) = series_def(category)?;
+    if delete_items {
+        conn.execute(&format!("DELETE FROM {} WHERE series_id = ?1", def.table), [id])?;
     } else {
-        conn.execute("UPDATE books SET series_id = NULL WHERE series_id = ?1", [id])?;
+        conn.execute(&format!("UPDATE {} SET series_id = NULL WHERE series_id = ?1", def.table), [id])?;
     }
-    conn.execute("DELETE FROM book_series WHERE id = ?1", [id])?;
+    conn.execute(&format!("DELETE FROM {table} WHERE id = ?1"), [id])?;
     Ok(())
 }
 
-/// Series with zero books are meaningless; drop them.
-pub fn cleanup_empty_series(conn: &Connection) -> AppResult<()> {
+/// Series with zero items are meaningless; drop them.
+pub fn cleanup_empty_series(conn: &Connection, category: &str) -> AppResult<()> {
+    let (def, table) = series_def(category)?;
     conn.execute(
-        "DELETE FROM book_series WHERE id NOT IN (SELECT DISTINCT series_id FROM books WHERE series_id IS NOT NULL)",
+        &format!(
+            "DELETE FROM {table} WHERE id NOT IN
+               (SELECT DISTINCT series_id FROM {} WHERE series_id IS NOT NULL)",
+            def.table
+        ),
         [],
     )?;
     Ok(())
 }
 
-pub fn series_books(conn: &Connection, series_id: i64) -> AppResult<Vec<Item>> {
+pub fn series_books(conn: &Connection, category: &str, series_id: i64) -> AppResult<Vec<Item>> {
+    let (def, _) = series_def(category)?;
     let sql = format!(
         "{} WHERE i.series_id = ?1
          ORDER BY (i.series_position IS NULL), i.series_position, i.release_date, i.title COLLATE NOCASE",
-        item_select(&BOOK)
+        item_select(def)
     );
     let mut stmt = conn.prepare(&sql)?;
     let items = stmt.query_map([series_id], row_to_item)?.collect::<Result<Vec<_>, _>>()?;
     Ok(items)
 }
 
-fn summarize(id: i64, title: String, created_at: String, sort_order: i64, books: &[Item]) -> SeriesSummary {
+fn summarize(category: &str, id: i64, title: String, created_at: String, sort_order: i64, books: &[Item]) -> SeriesSummary {
     let book_count = books.len() as i64;
     let read_count = books.iter().filter(|b| b.section == "done").count() as i64;
     let all_todo = book_count > 0 && books.iter().all(|b| b.section == "todo");
@@ -890,15 +977,19 @@ fn summarize(id: i64, title: String, created_at: String, sort_order: i64, books:
         "active"
     };
     let mut seen = HashSet::new();
-    let authors: Vec<String> = books
-        .iter()
-        .filter_map(|b| b.subtitle.clone())
-        .filter(|a| seen.insert(a.to_lowercase()))
-        .take(2)
-        .collect();
+    let authors: Vec<String> = if category == "book" {
+        books
+            .iter()
+            .filter_map(|b| b.subtitle.clone())
+            .filter(|a| seen.insert(a.to_lowercase()))
+            .take(2)
+            .collect()
+    } else {
+        Vec::new()
+    };
     SeriesSummary {
         id,
-        category: "book".into(),
+        category: category.into(),
         title,
         section: section.into(),
         sort_order,
@@ -910,25 +1001,26 @@ fn summarize(id: i64, title: String, created_at: String, sort_order: i64, books:
     }
 }
 
-pub fn get_series(conn: &Connection, id: i64) -> AppResult<SeriesDetail> {
+pub fn get_series(conn: &Connection, category: &str, id: i64) -> AppResult<SeriesDetail> {
+    let (_, table) = series_def(category)?;
     let (title, created_at, sort_order): (String, String, i64) = conn
         .query_row(
-            "SELECT title, created_at, sort_order FROM book_series WHERE id = ?1",
+            &format!("SELECT title, created_at, sort_order FROM {table} WHERE id = ?1"),
             [id],
             |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
         )
         .optional()?
         .ok_or_else(|| AppError::Msg("Series not found".into()))?;
-    let books = series_books(conn, id)?;
-    Ok(SeriesDetail { series: summarize(id, title, created_at, sort_order, &books), books })
+    let books = series_books(conn, category, id)?;
+    Ok(SeriesDetail { series: summarize(category, id, title, created_at, sort_order, &books), books })
 }
 
 pub fn list_series(conn: &Connection, category: &str) -> AppResult<Vec<SeriesSummary>> {
-    if category != "book" {
+    let Ok((_, table)) = series_def(category) else {
         return Ok(vec![]);
-    }
+    };
     let mut stmt =
-        conn.prepare("SELECT id, title, created_at, sort_order FROM book_series ORDER BY title COLLATE NOCASE")?;
+        conn.prepare(&format!("SELECT id, title, created_at, sort_order FROM {table} ORDER BY title COLLATE NOCASE"))?;
     let rows = stmt
         .query_map([], |r| {
             Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?, r.get::<_, i64>(3)?))
@@ -936,8 +1028,8 @@ pub fn list_series(conn: &Connection, category: &str) -> AppResult<Vec<SeriesSum
         .collect::<Result<Vec<_>, _>>()?;
     let mut out = Vec::new();
     for (id, title, created, order) in rows {
-        let books = series_books(conn, id)?;
-        out.push(summarize(id, title, created, order, &books));
+        let books = series_books(conn, category, id)?;
+        out.push(summarize(category, id, title, created, order, &books));
     }
     Ok(out)
 }

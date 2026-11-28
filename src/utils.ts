@@ -1,3 +1,5 @@
+import type { Item } from "./api";
+
 export function initials(title: string): string {
   const parts = title.split(/\s+/).filter(Boolean).slice(0, 2);
   return parts.map((w) => w.charAt(0).toUpperCase()).join("") || "?";
@@ -43,4 +45,40 @@ export function epCode(season: number, number: number | null): string {
 
 export function epDate(ep: { airstamp: string | null; airdate: string | null }): string | null {
   return ep.airstamp ?? ep.airdate;
+}
+
+export interface ReleaseInfo {
+  text: string;
+  /** Chip for the card art: green "Released", or the status for alpha, beta and early access. */
+  chip: { text: string; tone: "released" | "status" } | null;
+}
+
+const PRE_RELEASE = ["Alpha", "Beta", "Early Access"];
+const NOT_AVAILABLE = ["Cancelled", "Delisted", "Offline", "Rumored"];
+
+/** Release wording for a game, computed from its stored date and status. */
+export function gameRelease(item: Item): ReleaseInfo {
+  const date = item.releaseDate;
+  const status = item.status;
+  const precision = item.extra?.releasePrecision ?? "day";
+  const dateText = date ? (precision === "day" ? fmtDate(date) : item.extra?.releaseLabel ?? fmtDate(date)) : null;
+  const today = new Date();
+  const todayIso = `${today.getFullYear()}-${pad2(today.getMonth() + 1)}-${pad2(today.getDate())}`;
+  const released = date ? date <= todayIso : status === "Released";
+
+  let text: string;
+  if (dateText) text = `${released ? "Released" : "Releasing"} ${dateText}`;
+  else text = released ? "Released" : "Release date TBD";
+  if (status && (PRE_RELEASE.includes(status) || NOT_AVAILABLE.includes(status))) text += ` (${status})`;
+
+  let chip: ReleaseInfo["chip"] = null;
+  if (released && !(status && NOT_AVAILABLE.includes(status))) {
+    chip = status && PRE_RELEASE.includes(status) ? { text: status, tone: "status" } : { text: "Released", tone: "released" };
+  }
+  return { text, chip };
+}
+
+/** Games in To-Play show their release info in place of the stored subtitle. */
+export function displaySubtitle(item: Item): string | null {
+  return item.category === "game" && item.section === "todo" ? gameRelease(item).text : item.subtitle;
 }

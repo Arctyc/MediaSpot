@@ -8,6 +8,19 @@ const FIELDS: { key: keyof Settings; label: string; help: string; secret: boolea
   { key: "hardcoverToken", label: "Hardcover API Token", help: "hardcover.app/account/api", secret: true },
 ];
 
+const REGIONS: { key: string; label: string }[] = [
+  { key: "na", label: "North America" },
+  { key: "eu", label: "Europe" },
+  { key: "au", label: "Australia" },
+  { key: "nz", label: "New Zealand" },
+  { key: "jp", label: "Japan" },
+  { key: "cn", label: "China" },
+  { key: "kr", label: "Korea" },
+  { key: "asia", label: "Asia (other)" },
+  { key: "br", label: "Brazil" },
+  { key: "ww", label: "Worldwide" },
+];
+
 export default function SettingsPage() {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [info, setInfo] = useState<AppInfo | null>(null);
@@ -62,6 +75,21 @@ export default function SettingsPage() {
               <span className="muted small">{f.help}</span>
             </label>
           ))}
+          <label className="setting-field">
+            <span className="setting-label">Game release region</span>
+            <div className="setting-input">
+              <select
+                value={settings.igdbRegion || "na"}
+                onChange={(e) => setSettings({ ...settings, igdbRegion: e.target.value })}
+              >
+                {REGIONS.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
+              </select>
+            </div>
+            <span className="muted small">
+              Release dates for games come from this region, then worldwide. Detected from your system language
+              on first launch. Refresh a game to apply a change.
+            </span>
+          </label>
           <div className="settings-actions">
             <button className="btn primary" onClick={save}>Save</button>
             {status && <span className="ok">{status}</span>}
