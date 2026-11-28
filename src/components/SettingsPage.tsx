@@ -75,8 +75,7 @@ export default function SettingsPage() {
           <p className="small">MediaSpot v{info.version}</p>
           <p className="small muted">Database: <code>{info.dbPath}</code></p>
           <p className="small muted">
-            This product uses the TMDB API but is not endorsed or certified by TMDB. TV data provided by TVMaze
-            (CC BY-SA). Book data from Hardcover. Game data from IGDB.
+            Data provided by TMDB, TVMaze, Hardcover, and IGDB.
           </p>
         </div>
       )}
