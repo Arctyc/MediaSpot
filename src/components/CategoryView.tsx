@@ -20,12 +20,13 @@ interface Props {
   onReload: () => void;
   onOpenItem: (id: number) => void;
   onOpenSeries: (id: number) => void;
+  onOpenRemake: (parent: Item, remake: { id: string }) => void;
   tvTab: TvTab;
   setTvTab: (t: TvTab) => void;
   tvSyncing: boolean;
 }
 
-export default function CategoryView({ category, reloadKey, onReload, onOpenItem, onOpenSeries, tvTab, setTvTab, tvSyncing }: Props) {
+export default function CategoryView({ category, reloadKey, onReload, onOpenItem, onOpenSeries, onOpenRemake, tvTab, setTvTab, tvSyncing }: Props) {
   const meta = CATEGORY_META[category];
   const [data, setData] = useState<LibraryData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -244,6 +245,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
                           item={e.item}
                           onOpen={onOpenItem}
                           onOpenSeries={e.series ? onOpenSeries : undefined}
+                          onOpenRemake={onOpenRemake}
                           onChanged={onReload}
                           onError={setError}
                           onAddToSeries={hasSeries(category) && !e.series ? setPickerItem : undefined}

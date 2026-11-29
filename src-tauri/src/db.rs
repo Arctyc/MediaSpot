@@ -449,16 +449,37 @@ pub fn load_settings(conn: &Connection) -> AppResult<Settings> {
         igdb_client_secret: get("igdb_client_secret"),
         hardcover_token: get("hardcover_token"),
         igdb_region: get("igdb_region"),
+        series_hover_preview: get("series_hover_preview") != "false",
+        startup_category: match get("startup_category").as_str() {
+            "" => Settings::default().startup_category,
+            v => v.to_string(),
+        },
     })
 }
 
+pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
+    Ok(conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
+}
+
+pub fn set_setting(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO settings (key, value) VALUES (?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+        params![key, value],
+    )?;
+    Ok(())
+}
+
 pub fn save_settings(conn: &Connection, s: &Settings) -> AppResult<()> {
+    let hover = s.series_hover_preview.to_string();
     let pairs = [
         ("tmdb_key", &s.tmdb_key),
         ("igdb_client_id", &s.igdb_client_id),
         ("igdb_client_secret", &s.igdb_client_secret),
         ("hardcover_token", &s.hardcover_token),
         ("igdb_region", &s.igdb_region),
+        ("series_hover_preview", &hover),
+        ("startup_category", &s.startup_category),
     ];
     for (k, v) in pairs {
         conn.execute(

@@ -88,6 +88,9 @@ fn main() {
             commands::auto_group_series,
             commands::refresh_series,
             commands::init_region,
+            commands::startup_category,
+            commands::set_last_category,
+            commands::preview_details,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MediaSpot");

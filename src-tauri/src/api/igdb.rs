@@ -204,6 +204,22 @@ async fn release_and_series(state: &AppState, st: &Settings, id: i64) -> Option<
     None
 }
 
+/// Remakes of a game as [{id, name, year}]. Failures yield an empty list.
+async fn remakes_of(state: &AppState, st: &Settings, id: i64) -> Vec<Value> {
+    let body = format!("fields remakes.name,remakes.first_release_date; where id = {id}; limit 1;");
+    let Ok(v) = igdb_post(state, st, "games", body).await else { return Vec::new() };
+    v.get(0)
+        .and_then(|g| g["remakes"].as_array().cloned())
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|r| {
+            let rid = r["id"].as_i64()?;
+            let name = s(&r["name"])?;
+            Some(json!({ "id": rid.to_string(), "name": name, "year": year_of(&unix_date(&r["first_release_date"])) }))
+        })
+        .collect()
+}
+
 const STORES: &[(&str, &str)] = &[
     ("store.steampowered.com", "Steam"),
     ("gog.com", "GOG"),
@@ -367,6 +383,7 @@ pub async fn details(state: &AppState, st: &Settings, id: &str) -> AppResult<Ite
     let mut ex = extra(facts, dedupe(genres));
     ex["links"] = Value::Array(links_from_websites(&g));
     ex["collections"] = Value::Array(collections);
+    ex["remakes"] = Value::Array(remakes_of(state, st, id).await);
     if let Some(r) = &release {
         ex["releaseLabel"] = r.label.clone().map_or(Value::Null, Value::String);
         ex["releasePrecision"] = json!(r.precision);

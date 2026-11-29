@@ -1,10 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { api, Category } from "./api";
+import { api, Category, Item } from "./api";
 import Sidebar from "./components/Sidebar";
 import CategoryView from "./components/CategoryView";
 import DetailsPage from "./components/DetailsPage";
 import SeriesPage from "./components/SeriesPage";
+import RemakePage from "./components/RemakePage";
 import SettingsPage from "./components/SettingsPage";
+import { PrefsContext } from "./prefs";
 
 export type TvTab = "library" | "next" | "upcoming";
 export type Page = Category | "settings";
@@ -14,26 +16,40 @@ export type View =
   | { kind: "library"; category: Category }
   | { kind: "series"; id: number; category: Category }
   | { kind: "item"; id: number; category: Category }
+  | { kind: "remake"; category: Category; parentId: number; source: string; externalId: string }
   | { kind: "settings" };
 
 export default function App() {
-  const [stack, setStack] = useState<View[]>([{ kind: "library", category: "movie" }]);
+  // Null until the startup category is known.
+  const [stack, setStack] = useState<View[] | null>(null);
+  const [seriesHoverPreview, setSeriesHoverPreview] = useState(true);
   const [tvTab, setTvTab] = useState<TvTab>("library");
   const [reloadKey, setReloadKey] = useState(0);
   const [tvSyncing, setTvSyncing] = useState(false);
   const started = useRef(false);
 
-  const current = stack[stack.length - 1];
   const bump = () => setReloadKey((k) => k + 1);
-  const push = (v: View) => setStack((s) => [...s, v]);
-  const back = () => setStack((s) => (s.length > 1 ? s.slice(0, -1) : s));
-  const navigate = (p: Page) =>
+  const push = (v: View) => setStack((s) => [...(s ?? []), v]);
+  const back = () => setStack((s) => (s && s.length > 1 ? s.slice(0, -1) : s));
+  const navigate = (p: Page) => {
+    if (p !== "settings") api.setLastCategory(p).catch(() => {});
     setStack([p === "settings" ? { kind: "settings" } : { kind: "library", category: p }]);
+  };
+  const loadPrefs = () =>
+    api.getSettings().then((s) => setSeriesHoverPreview(s.seriesHoverPreview)).catch(() => {});
 
   useEffect(() => {
     if (started.current) return;
     started.current = true;
     api.initRegion(navigator.language).catch(() => {});
+    loadPrefs();
+    api
+      .startupCategory()
+      .catch((): Category => "movie")
+      .then((c) => {
+        api.setLastCategory(c).catch(() => {});
+        setStack([{ kind: "library", category: c }]);
+      });
     setTvSyncing(true);
     api
       .refreshAllTv(12)
@@ -42,12 +58,17 @@ export default function App() {
       .finally(() => setTvSyncing(false));
   }, []);
 
+  if (!stack) return <div className="app" />;
+  const current = stack[stack.length - 1];
   const activePage: Page = current.kind === "settings" ? "settings" : current.category;
+
+  const openRemake = (parent: Item, remake: { id: string }) =>
+    push({ kind: "remake", category: parent.category, parentId: parent.id, source: "igdb", externalId: remake.id });
 
   let content;
   switch (current.kind) {
     case "settings":
-      content = <SettingsPage />;
+      content = <SettingsPage onSaved={loadPrefs} />;
       break;
     case "library":
       content = (
@@ -58,6 +79,7 @@ export default function App() {
           onReload={bump}
           onOpenItem={(id) => push({ kind: "item", id, category: current.category })}
           onOpenSeries={(id) => push({ kind: "series", id, category: current.category })}
+          onOpenRemake={openRemake}
           tvTab={tvTab}
           setTvTab={setTvTab}
           tvSyncing={tvSyncing}
@@ -72,6 +94,20 @@ export default function App() {
           category={current.category}
           onBack={back}
           onOpenBook={(id) => push({ kind: "item", id, category: current.category })}
+          onOpenRemake={openRemake}
+        />
+      );
+      break;
+    case "remake":
+      content = (
+        <RemakePage
+          key={`${current.parentId}-${current.externalId}`}
+          category={current.category}
+          parentId={current.parentId}
+          source={current.source}
+          externalId={current.externalId}
+          onBack={back}
+          onChanged={() => { bump(); back(); }}
         />
       );
       break;
@@ -91,7 +127,9 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar page={activePage} onNavigate={navigate} />
-      <main className="main">{content}</main>
+      <PrefsContext.Provider value={{ seriesHoverPreview }}>
+        <main className="main">{content}</main>
+      </PrefsContext.Provider>
     </div>
   );
 }

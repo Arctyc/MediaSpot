@@ -1,6 +1,6 @@
 [package]
 name = "MediaSpot"
-version = "0.1.2"
+version = "0.2.0"
 description = "Personal media tracker for movies, TV, books, and video games."
 edition = "2021"
 

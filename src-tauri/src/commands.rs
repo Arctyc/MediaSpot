@@ -86,6 +86,50 @@ pub fn save_settings(state: State<'_, AppState>, settings: Settings) -> AppResul
     Ok(())
 }
 
+/// The category to show at startup, following the startup setting.
+#[tauri::command]
+pub fn startup_category(state: State<'_, AppState>) -> AppResult<String> {
+    state.with_db(|c| {
+        let st = db::load_settings(c)?;
+        let pick = if st.startup_category == "last" {
+            db::get_setting(c, "last_category")?.unwrap_or_default()
+        } else {
+            st.startup_category
+        };
+        Ok(if check_category(&pick).is_ok() { pick } else { "movie".to_string() })
+    })
+}
+
+#[tauri::command]
+pub fn set_last_category(state: State<'_, AppState>, category: String) -> AppResult<()> {
+    check_category(&category)?;
+    state.with_db(|c| db::set_setting(c, "last_category", &category))
+}
+
+/// Provider details for something not in the library, such as a game's remake.
+#[tauri::command]
+pub async fn preview_details(
+    state: State<'_, AppState>,
+    category: String,
+    source: String,
+    external_id: String,
+) -> AppResult<ItemPreview> {
+    check_category(&category)?;
+    let d = fetch_details(&state, &category, &source, &external_id).await?;
+    Ok(ItemPreview {
+        category,
+        source,
+        external_id,
+        title: d.title,
+        subtitle: d.subtitle,
+        summary: d.summary,
+        image_url: d.image_url,
+        release_date: d.release_date,
+        status: d.status,
+        extra: d.extra,
+    })
+}
+
 /// Picks the IGDB release region from the OS locale the first time, then leaves it alone.
 #[tauri::command]
 pub fn init_region(state: State<'_, AppState>, locale: String) -> AppResult<String> {

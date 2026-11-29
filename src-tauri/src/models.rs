@@ -178,7 +178,7 @@ pub struct ManualItemInput {
     pub series_id: Option<i64>,
 }
 
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", default)]
 pub struct Settings {
     pub tmdb_key: String,
@@ -187,6 +187,40 @@ pub struct Settings {
     pub hardcover_token: String,
     /// IGDB release region used to pick a game's release date; empty means not yet detected.
     pub igdb_region: String,
+    /// Whether hovering a series stack's peeking cards previews them.
+    pub series_hover_preview: bool,
+    /// Category shown at startup: a category key, or "last" for the last viewed one.
+    pub startup_category: String,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Settings {
+            tmdb_key: String::new(),
+            igdb_client_id: String::new(),
+            igdb_client_secret: String::new(),
+            hardcover_token: String::new(),
+            igdb_region: String::new(),
+            series_hover_preview: true,
+            startup_category: "movie".into(),
+        }
+    }
+}
+
+/// Provider details for an item that is not in the library.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemPreview {
+    pub category: String,
+    pub source: String,
+    pub external_id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub summary: Option<String>,
+    pub image_url: Option<String>,
+    pub release_date: Option<String>,
+    pub status: Option<String>,
+    pub extra: Value,
 }
 
 #[derive(Debug, Clone, Serialize)]

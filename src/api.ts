@@ -29,7 +29,7 @@ export interface Item {
   imageUrl: string | null;
   releaseDate: string | null;
   status: string | null;
-  extra: { facts?: Fact[]; genres?: string[]; links?: Link[]; collections?: { key: string; name: string }[]; seriesName?: string | null; seriesPosition?: number | null; releaseLabel?: string | null; releasePrecision?: "day" | "partial" | "tbd" } | null;
+  extra: { facts?: Fact[]; genres?: string[]; links?: Link[]; collections?: { key: string; name: string }[]; remakes?: { id: string; name: string; year?: string | null }[]; seriesName?: string | null; seriesPosition?: number | null; releaseLabel?: string | null; releasePrecision?: "day" | "partial" | "tbd" } | null;
   rating: number;
   addedAt: string;
   updatedAt: string;
@@ -108,6 +108,23 @@ export interface Settings {
   hardcoverToken: string;
   /** IGDB release region key; empty until detected. */
   igdbRegion: string;
+  seriesHoverPreview: boolean;
+  /** A category key, or "last" for the last viewed category. */
+  startupCategory: string;
+}
+
+/** Provider details for something that is not in the library. */
+export interface ItemPreview {
+  category: Category;
+  source: string;
+  externalId: string;
+  title: string;
+  subtitle: string | null;
+  summary: string | null;
+  imageUrl: string | null;
+  releaseDate: string | null;
+  status: string | null;
+  extra: Item["extra"];
 }
 
 export interface ManualInput {
@@ -211,6 +228,10 @@ export const api = {
 
   // series (books and games)
   initRegion: (locale: string) => invoke<string>("init_region", { locale }),
+  startupCategory: () => invoke<Category>("startup_category"),
+  setLastCategory: (category: Category) => invoke<void>("set_last_category", { category }),
+  previewDetails: (category: Category, source: string, externalId: string) =>
+    invoke<ItemPreview>("preview_details", { category, source, externalId }),
   getSeries: (category: Category, id: number) => invoke<SeriesDetail>("get_series", { category, id }),
   listSeries: (category: Category) => invoke<SeriesSummary[]>("list_series", { category }),
   createSeries: (category: Category, title: string, itemIds: number[]) =>

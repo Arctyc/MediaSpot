@@ -1,5 +1,6 @@
 import { useCallback, useRef, useState } from "react";
 import { api, CATEGORY_META, Item, SeriesSummary, seriesTerms } from "../api";
+import { usePrefs } from "../prefs";
 import { gameRelease, stackLayout } from "../utils";
 import Art from "./Art";
 import DropdownMenu from "./DropdownMenu";
@@ -28,6 +29,7 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
   const [busy, setBusy] = useState(false);
   const [previewId, setPreviewId] = useState<number | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
+  const { seriesHoverPreview } = usePrefs();
 
   const closeMenu = useCallback(() => { setMenuOpen(false); setConfirm(null); }, []);
 
@@ -63,7 +65,7 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
     ...(front ? [{ item: front, kind: "front" as const, rest: 100 - PEEK, z: 20 }] : []),
   ];
   const width = 100 - inset;
-  const previewIndex = layers.findIndex((l) => l.item.id === previewId);
+  const previewIndex = seriesHoverPreview ? layers.findIndex((l) => l.item.id === previewId) : -1;
   const previewed = previewIndex >= 0 ? layers[previewIndex] : null;
 
   /**
@@ -116,6 +118,7 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
               title={l.item.title}
               style={{ left: `${leftOf(idx)}%`, width: `${width}%`, zIndex: previewing && l.kind === "front" ? 25 : l.z }}
               onMouseMove={() => {
+                if (!seriesHoverPreview) return;
                 const id = l.kind === "main" ? null : l.item.id;
                 setPreviewId((cur) => (cur === id ? cur : id));
               }}

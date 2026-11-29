@@ -80,13 +80,22 @@ export function SeriesPickerDialog(props: { item: Item; onClose: () => void; onD
               <span>Create new series:</span>
               <input className="inline" value={newName} onChange={(e) => setNewName(e.target.value)} onFocus={() => setChoice("new")} />
             </label>
-            {series.map((s) => (
-              <label className="check-row" key={s.id}>
-                <input type="radio" checked={choice === s.id} onChange={() => setChoice(s.id)} />
-                <span>{s.title}</span>
-                <span className="muted small">{s.bookCount} {terms.unit}{s.bookCount === 1 ? "" : "s"}</span>
+            {series.length > 0 && (
+              <label className="check-row">
+                <input type="radio" checked={choice !== "new"} onChange={() => series[0] && setChoice(series[0].id)} />
+                <span>Existing series:</span>
+                <select
+                  className="inline"
+                  value={choice === "new" ? "" : String(choice)}
+                  onChange={(e) => setChoice(e.target.value === "" ? "new" : Number(e.target.value))}
+                >
+                  <option value="">Choose a series…</option>
+                  {series.map((s) => (
+                    <option key={s.id} value={s.id}>{s.title} ({s.bookCount} {terms.unit}{s.bookCount === 1 ? "" : "s"})</option>
+                  ))}
+                </select>
               </label>
-            ))}
+            )}
           </div>
         )}
         {error && <div className="search-msg error">{error}</div>}

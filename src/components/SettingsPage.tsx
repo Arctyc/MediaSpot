@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
-import { api, AppInfo, Settings } from "../api";
+import { api, AppInfo, Category, CATEGORY_META, Settings } from "../api";
 
-const FIELDS: { key: keyof Settings; label: string; help: string; secret: boolean }[] = [
+const FIELDS: { key: Exclude<keyof Settings, "seriesHoverPreview">; label: string; help: string; secret: boolean }[] = [
   { key: "tmdbKey", label: "TMDB API Key or Read Access Token", help: "themoviedb.org → Settings → API", secret: true },
   { key: "igdbClientId", label: "IGDB (Twitch) Client ID", help: "dev.twitch.tv/console/apps → your app", secret: false },
   { key: "igdbClientSecret", label: "IGDB (Twitch) Client Secret", help: "dev.twitch.tv/console/apps → New Secret", secret: true },
@@ -21,15 +21,26 @@ const REGIONS: { key: string; label: string }[] = [
   { key: "ww", label: "Worldwide" },
 ];
 
-export default function SettingsPage() {
+const CATEGORIES: Category[] = ["movie", "tv", "book", "game"];
+
+interface Props {
+  /** Called after settings are saved so the app can apply them. */
+  onSaved: () => void;
+}
+
+export default function SettingsPage({ onSaved }: Props) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [info, setInfo] = useState<AppInfo | null>(null);
   const [reveal, setReveal] = useState<Record<string, boolean>>({});
   const [status, setStatus] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [specific, setSpecific] = useState<Category>("movie");
 
   useEffect(() => {
-    api.getSettings().then(setSettings).catch((e) => setError(String(e)));
+    api.getSettings().then((s) => {
+      setSettings(s);
+      if (s.startupCategory !== "last") setSpecific(s.startupCategory as Category);
+    }).catch((e) => setError(String(e)));
     api.appInfo().then(setInfo).catch(() => {});
   }, []);
 
@@ -38,6 +49,7 @@ export default function SettingsPage() {
     setError(null);
     try {
       await api.saveSettings(settings);
+      onSaved();
       setStatus("Saved ✓");
       window.setTimeout(() => setStatus(null), 2500);
     } catch (e) {
@@ -52,6 +64,56 @@ export default function SettingsPage() {
       {!settings ? (
         <p className="muted">Loading…</p>
       ) : (
+        <>
+        <div className="settings-card">
+          <h2>App settings</h2>
+          <label className="check-row">
+            <input
+              type="checkbox"
+              checked={settings.seriesHoverPreview}
+              onChange={(e) => setSettings({ ...settings, seriesHoverPreview: e.target.checked })}
+            />
+            <span>Enable series hover preview</span>
+          </label>
+          <span className="muted small">Hovering the cards peeking out of a series stack slides them into view.</span>
+          <div className="setting-field">
+            <span className="setting-label">Startup behavior</span>
+            <label className="check-row">
+              <input
+                type="radio"
+                name="startup"
+                checked={settings.startupCategory === "last"}
+                onChange={() => setSettings({ ...settings, startupCategory: "last" })}
+              />
+              <span>Load last viewed category</span>
+            </label>
+            <label className="check-row">
+              <input
+                type="radio"
+                name="startup"
+                checked={settings.startupCategory !== "last"}
+                onChange={() => setSettings({ ...settings, startupCategory: specific })}
+              />
+              <span>Load specific category:</span>
+              <select
+                className="inline"
+                value={specific}
+                onChange={(e) => {
+                  const c = e.target.value as Category;
+                  setSpecific(c);
+                  setSettings({ ...settings, startupCategory: c });
+                }}
+              >
+                {CATEGORIES.map((c) => <option key={c} value={c}>{CATEGORY_META[c].label}</option>)}
+              </select>
+            </label>
+          </div>
+          <div className="settings-actions">
+            <button className="btn primary" onClick={save}>Save</button>
+            {status && <span className="ok">{status}</span>}
+          </div>
+        </div>
+
         <div className="settings-card">
           <h2>API credentials</h2>
           <p className="muted small">Stored locally in your MediaSpot database. TVMaze needs no key.</p>
@@ -95,6 +157,7 @@ export default function SettingsPage() {
             {status && <span className="ok">{status}</span>}
           </div>
         </div>
+        </>
       )}
 
       {info && (

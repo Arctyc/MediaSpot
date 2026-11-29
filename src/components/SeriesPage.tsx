@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Category, CATEGORY_META, SeriesDetail, seriesTerms } from "../api";
+import { api, Category, CATEGORY_META, Item, SeriesDetail, seriesTerms } from "../api";
 import SearchBar from "./SearchBar";
 import MediaCard from "./MediaCard";
 import { AddExistingBooksDialog, TextPromptDialog } from "./SeriesDialogs";
@@ -9,9 +9,10 @@ interface Props {
   category: Category;
   onBack: () => void;
   onOpenBook: (id: number) => void;
+  onOpenRemake: (parent: Item, remake: { id: string }) => void;
 }
 
-export default function SeriesPage({ id, category, onBack, onOpenBook }: Props) {
+export default function SeriesPage({ id, category, onBack, onOpenBook, onOpenRemake }: Props) {
   const terms = seriesTerms(category);
   const meta = CATEGORY_META[category];
   const [data, setData] = useState<SeriesDetail | null>(null);
@@ -138,7 +139,7 @@ export default function SeriesPage({ id, category, onBack, onOpenBook }: Props) 
         ) : (
           <div className="card-grid">
             {books.map((b) => (
-              <MediaCard key={b.id} item={b} mode="series" onOpen={onOpenBook} onChanged={load} onError={setError} />
+              <MediaCard key={b.id} item={b} mode="series" onOpen={onOpenBook} onOpenRemake={onOpenRemake} onChanged={load} onError={setError} />
             ))}
           </div>
         )}

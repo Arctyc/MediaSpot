@@ -23,11 +23,13 @@ interface Props {
   onAddToSeries?: (item: Item) => void;
   /** Offered for an item that belongs to a series. */
   onOpenSeries?: (seriesId: number) => void;
+  /** Opens the remake of a To-Play game. */
+  onOpenRemake?: (item: Item, remake: { id: string; name: string; year?: string | null }) => void;
   /** Present when the card can be dragged and dropped onto. */
   dnd?: CardDnd;
 }
 
-export default function MediaCard({ item, mode = "library", onOpen, onChanged, onError, onAddToSeries, onOpenSeries, dnd }: Props) {
+export default function MediaCard({ item, mode = "library", onOpen, onChanged, onError, onAddToSeries, onOpenSeries, onOpenRemake, dnd }: Props) {
   const meta = CATEGORY_META[item.category];
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -50,6 +52,7 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
     }
   };
 
+  const remake = item.category === "game" && item.section === "todo" ? item.extra?.remakes?.[0] : undefined;
   const tv = item.tv;
   const unwatched = tv ? tv.aired - tv.watchedAired : 0;
   let badge: ReactNode = null;
@@ -102,6 +105,15 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
       <div className="card-art">
         <Art src={item.imageUrl} title={item.title} />
         {badge}
+        {remake && onOpenRemake && (
+          <button
+            className={`card-warn${badge ? " below-badge" : ""}`}
+            title={`Alternative: ${remake.name}${remake.year ? ` (${remake.year})` : ""}`}
+            onClick={(e) => { e.stopPropagation(); onOpenRemake(item, remake); }}
+          >
+            ⚠
+          </button>
+        )}
         {mode === "series" && position != null && (
           <span className="card-position" title="Position in series">#{Number.isInteger(position) ? position : position.toFixed(1)}</span>
         )}

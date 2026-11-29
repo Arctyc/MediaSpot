@@ -57,7 +57,7 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 /* ---------- main / views ---------- */
 .main { flex: 1; overflow-y: auto; position: relative; }
 .view { padding: 0 28px 48px; }
-.view-header { position: sticky; top: 0; z-index: 40; background: var(--bg); padding: 20px 0 12px; }
+.view-header { position: sticky; top: 0; z-index: 100; background: var(--bg); margin: 0 -28px; padding: 20px 28px 12px; }
 .view-header h1 { margin: 0 0 12px; font-size: 22px; }
 
 /* ---------- buttons ---------- */
@@ -146,7 +146,7 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 /* ---------- card ---------- */
 .card { position: relative; cursor: pointer; }
 .card-art {
-  position: relative; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: var(--panel-2);
+  position: relative; isolation: isolate; aspect-ratio: 2 / 3; border-radius: 10px; overflow: hidden; background: var(--panel-2);
   box-shadow: 0 0 0 1px rgba(255, 255, 255, .35), 0 4px 14px rgba(0, 0, 0, .35); transition: transform .15s ease, box-shadow .15s ease;
 }
 .card:hover .card-art { transform: translateY(-3px); box-shadow: 0 0 0 1px rgba(255, 255, 255, .5), 0 10px 24px rgba(0, 0, 0, .5); }
@@ -360,3 +360,17 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .series-game-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
 .series-game-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .series-game-year { color: var(--muted); font-size: 12px; }
+
+/* ---------- remake warning ---------- */
+.card-warn {
+  position: absolute; top: 6px; left: 6px; z-index: 35; width: 24px; height: 24px; padding: 0;
+  display: flex; align-items: center; justify-content: center; cursor: pointer;
+  background: #f2c230; color: #3a2a00; border: 1px solid rgba(0, 0, 0, .45); border-radius: 6px;
+  font-size: 15px; font-weight: 700; line-height: 1;
+}
+.card-warn:hover { background: #ffd54a; }
+.card-warn.below-badge { top: 32px; }
+.card-art.stack .card-warn { display: none; }
+
+/* ---------- picker select ---------- */
+.check-row select.inline { flex: 1; padding: 4px 8px; }
