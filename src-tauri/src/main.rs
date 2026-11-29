@@ -75,7 +75,7 @@ fn main() {
             commands::upcoming,
             commands::refresh_all_tv,
             commands::series_games,
-            commands::add_games_as_series,
+            commands::add_collection_as_series,
             commands::get_series,
             commands::list_series,
             commands::create_series,

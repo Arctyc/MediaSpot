@@ -5,7 +5,7 @@ import { displaySubtitle, fmtDate, fmtDateTime } from "../utils";
 import Art from "./Art";
 import StarRating from "./StarRating";
 import EpisodeList from "./EpisodeList";
-import SeriesGamesPanel from "./SeriesGamesPanel";
+import SeriesCollectionPanel from "./SeriesCollectionPanel";
 
 function tvStatusLine(item: Item): string | null {
   const t = item.tv;
@@ -210,8 +210,8 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
         </div>
       </div>
 
-      {item.category === "game" && (
-        <SeriesGamesPanel item={item} onChanged={load} onError={(m) => setError(m)} onNotice={setNotice} />
+      {(item.category === "game" || item.category === "movie") && (
+        <SeriesCollectionPanel item={item} onChanged={load} onError={(m) => setError(m)} onNotice={setNotice} />
       )}
 
       {item.category === "tv" && (

@@ -12,7 +12,7 @@ use crate::models::{
     Settings, TvProgress,
 };
 
-const SCHEMA_VERSION: i64 = 5;
+const SCHEMA_VERSION: i64 = 6;
 
 /// Static description of one category's table.
 pub struct CategoryDef {
@@ -33,8 +33,9 @@ static MOVIE: CategoryDef = CategoryDef {
     date_col: "watched_at",
     sections: &["active", "done"],
     has_status: true,
-    series_table: None,
-    extra_cols: "status TEXT, watched_at TEXT",
+    series_table: Some("movie_series"),
+    extra_cols: "status TEXT, series_id INTEGER REFERENCES movie_series (id) ON DELETE SET NULL, \
+                 series_position REAL, watched_at TEXT",
 };
 
 static TV: CategoryDef = CategoryDef {
@@ -208,12 +209,15 @@ pub fn open(path: &Path) -> AppResult<Connection> {
         migrate_legacy(&conn)?;
         normalize = true;
     } else if (3..SCHEMA_VERSION).contains(&version) {
-        backup_before_migration(path, "v5")?;
+        backup_before_migration(path, if version < 5 { "v5" } else { "v6" })?;
         if version == 3 {
             migrate_v3_to_v4(&conn)?;
             normalize = true;
         }
-        migrate_v4_to_v5(&conn)?;
+        if version < 5 {
+            migrate_v4_to_v5(&conn)?;
+        }
+        migrate_v5_to_v6(&conn)?;
     }
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(&schema_sql())?;
@@ -311,6 +315,25 @@ fn migrate_v4_to_v5(conn: &Connection) -> AppResult<()> {
         ("games", "series_position", "ALTER TABLE games ADD COLUMN series_position REAL;"),
     ] {
         if !has_column(conn, table, col)? {
+            conn.execute_batch(ddl)?;
+        }
+    }
+    conn.execute_batch("PRAGMA user_version = 5;")?;
+    Ok(())
+}
+
+/// Adds series support to movies.
+fn migrate_v5_to_v6(conn: &Connection) -> AppResult<()> {
+    conn.execute_batch(&series_table_sql("movie_series"))?;
+    conn.execute_batch(&item_table_sql(&MOVIE, "movies"))?;
+    for (col, ddl) in [
+        (
+            "series_id",
+            "ALTER TABLE movies ADD COLUMN series_id INTEGER REFERENCES movie_series (id) ON DELETE SET NULL;",
+        ),
+        ("series_position", "ALTER TABLE movies ADD COLUMN series_position REAL;"),
+    ] {
+        if !has_column(conn, "movies", col)? {
             conn.execute_batch(ddl)?;
         }
     }
@@ -827,27 +850,35 @@ pub fn move_entry(
             dragged
         }
     };
+    let entries_before = series_entries(&tx, def, section)?;
     for id in moving {
         if current_section(&tx, def, id)? != section {
             apply_section(&tx, def, id, section)?;
         }
     }
 
+    let was_listed = entries_before.contains(&dragged);
     let mut entries = series_entries(&tx, def, section)?;
-    let at = match target {
-        None => entries.len(),
-        Some(t) if t == dragged => {
-            tx.commit()?;
-            return Ok(());
-        }
+    if target == Some(dragged) {
+        tx.commit()?;
+        return Ok(());
+    }
+    // Within a section the dragged entry takes the target's slot; from elsewhere it goes before it.
+    let slot = |entries: &[EntryRef]| match target {
+        None => Ok(entries.len()),
         Some(t) => entries
             .iter()
             .position(|e| *e == t)
-            .ok_or_else(|| AppError::Msg("Drop target is not in that section".into()))?,
+            .ok_or_else(|| AppError::Msg("Drop target is not in that section".into())),
     };
-    if let Some(i) = entries.iter().position(|e| *e == dragged) {
-        entries.remove(i);
-    }
+    let at = if was_listed {
+        let at = slot(&entries)?;
+        entries.retain(|e| *e != dragged);
+        at
+    } else {
+        entries.retain(|e| *e != dragged);
+        slot(&entries)?
+    };
     entries.insert(at.min(entries.len()), dragged);
     write_entry_order(&tx, def, &entries)?;
     tx.commit()?;

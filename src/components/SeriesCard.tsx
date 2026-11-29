@@ -53,6 +53,8 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
   const otherSections = CATEGORY_META[series.category].sections.filter((s) => s.key !== section);
   const releaseChip = series.category === "game" && section === "todo" ? gameRelease(main).chip : null;
   const allDone = items.every((i) => i.section === "done");
+  const yearList = items.map((i) => i.releaseDate?.slice(0, 4)).filter((y): y is string => !!y && /^\d{4}$/.test(y)).sort();
+  const years = yearList.length === 0 ? "" : yearList[0] === yearList[yearList.length - 1] ? yearList[0] : `${yearList[0]} - ${yearList[yearList.length - 1]}`;
 
   const farthestFirst = [...shownBehind].reverse();
   const width = 100 - inset;
@@ -62,8 +64,8 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
   const slide = previewBehind >= 0 ? width + previewBehind * PEEK - inset : 0;
 
   /**
-   * A peeking strip under the pointer previews that entry. The preview holds while the pointer is
-   * anywhere over the revealed art, and clears when it moves onto the strips that slid aside.
+   * A left strip under the pointer previews that entry, wherever the current preview is. A
+   * preview holds while the pointer is over its revealed art and clears over the strips that slid aside.
    */
   const onPreviewMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
@@ -71,9 +73,10 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
     const strip = (): number | null =>
       x < inset ? farthestFirst[Math.min(Math.floor(x / PEEK), farthestFirst.length - 1)].id : null;
     let id: number | null;
-    if (previewFront) id = x >= inset ? previewId : strip();
-    else if (previewBehind >= 0) id = x < previewBehind * PEEK ? strip() : x < width + previewBehind * PEEK ? previewId : null;
-    else id = strip() ?? (front && x > 100 - PEEK ? front.id : null);
+    if (x < inset) id = strip();
+    else if (previewFront) id = previewId;
+    else if (previewBehind >= 0) id = x < width + previewBehind * PEEK ? previewId : null;
+    else id = front && x > 100 - PEEK ? front.id : null;
     setPreviewId((cur) => (cur === id ? cur : id));
   };
 
@@ -134,7 +137,7 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
         <span className="card-kind">SERIES</span>
       </div>
       <div className="card-title" title={series.title}>{series.title}</div>
-      {series.authors && <div className="card-sub">{series.authors}</div>}
+      {(years || series.authors) && <div className="card-sub">{[years, series.authors].filter(Boolean).join(" · ")}</div>}
 
       <div className="card-controls" onClick={(e) => e.stopPropagation()}>
         <button ref={btnRef} className={`card-menu-btn ${menuOpen ? "open" : ""}`} title="Actions"

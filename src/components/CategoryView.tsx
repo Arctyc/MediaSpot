@@ -113,7 +113,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
    */
   const entriesOf = (sec: Section): Entry[] => {
     const seriesById = new Map((data?.series ?? []).map((s) => [s.id, s]));
-    // Book series are one card in their most active section; game series split by section.
+    // Book series are one card in their most active section; game and movie series split by section.
     const wholeSeries = category === "book";
     const inSection = (data?.items ?? []).filter((i) => {
       const series = i.seriesId != null ? seriesById.get(i.seriesId) : undefined;
@@ -171,8 +171,8 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
         {hasSeries(category) && (
           <div className="subtabs">
             <span className="muted small">
-              {category === "game"
-                ? "Series are detected from IGDB collections. Use a card's ⋯ menu to group manually."
+              {category === "game" || category === "movie"
+                ? `Series are detected from ${category === "game" ? "IGDB" : "TMDB"} collections. Use a card's ⋯ menu to group manually.`
                 : "Series are detected from Hardcover data and similar titles. Use a card's ⋯ menu to group manually."}
             </span>
             <div className="spacer" />

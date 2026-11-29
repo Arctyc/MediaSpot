@@ -174,6 +174,12 @@ const SERIES_TERMS: Partial<Record<Category, SeriesTerms>> = {
     done: "Completed", notDone: "Not completed", progress: "completed", allDone: "All completed",
     markDone: "Mark as completed", markNotDone: "Mark as not completed",
   },
+  movie: {
+    unit: "movie",
+    sections: [{ key: "active", label: "To-Watch" }, { key: "done", label: "Watched" }],
+    done: "Watched", notDone: "Unwatched", progress: "watched", allDone: "All watched",
+    markDone: "Mark as watched", markNotDone: "Mark as unwatched",
+  },
 };
 
 export const hasSeries = (category: Category): boolean => category in SERIES_TERMS;
@@ -221,11 +227,11 @@ export const api = {
   refreshSeries: (category: Category, seriesId: number) =>
     invoke<RefreshSummary>("refresh_series", { category, seriesId }),
   autoGroupSeries: (category: Category) => invoke<number>("auto_group_series", { category }),
-  /** Every game of a provider collection such as "igdb:123", flagged when already in the library. */
+  /** Every entry of a provider collection such as "igdb:123" or "tmdb:456", flagged when already in the library. */
   seriesGames: (category: Category, collectionKey: string) =>
     invoke<SearchResult[]>("series_games", { category, collectionKey }),
-  addGamesAsSeries: (collectionKey: string, collectionName: string, externalIds: string[], section: Section) =>
-    invoke<AddSeriesResult>("add_games_as_series", { collectionKey, collectionName, externalIds, section }),
+  addCollectionAsSeries: (category: Category, collectionKey: string, collectionName: string, externalIds: string[], section: Section) =>
+    invoke<AddSeriesResult>("add_collection_as_series", { category, collectionKey, collectionName, externalIds, section }),
 
   // tv
   getEpisodes: (itemId: number) => invoke<Episode[]>("get_episodes", { itemId }),

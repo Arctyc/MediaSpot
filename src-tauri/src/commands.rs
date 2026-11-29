@@ -265,14 +265,15 @@ fn check_series_category(category: &str) -> AppResult<()> {
     }
 }
 
-/// Games of one IGDB collection, flagged with whether they are already in the library.
+/// Entries of one provider collection (IGDB games, TMDB movies), flagged when already in the library.
 #[tauri::command]
 pub async fn series_games(state: State<'_, AppState>, category: String, collection_key: String) -> AppResult<Vec<SearchResult>> {
-    if category != "game" {
-        return err("Only games can list a series from the provider.");
-    }
     let settings = state.with_db(db::load_settings)?;
-    let mut results = igdb::collection_games(&state, &settings, &collection_key).await?;
+    let mut results = match category.as_str() {
+        "game" => igdb::collection_games(&state, &settings, &collection_key).await?,
+        "movie" => tmdb::collection_movies(&state.http, &settings.tmdb_key, &collection_key).await?,
+        _ => return err("Only games and movies can list a series from the provider."),
+    };
     state.with_db(|c| {
         for r in results.iter_mut() {
             r.in_library = db::find_existing(c, &category, &r.source, &r.external_id)?.is_some();
@@ -282,24 +283,30 @@ pub async fn series_games(state: State<'_, AppState>, category: String, collecti
     Ok(results)
 }
 
-/// Adds the given games (skipping ones already in the library) and groups them all into one series.
+/// Adds the given entries (skipping ones already in the library) and groups them all into one series.
 #[tauri::command]
-pub async fn add_games_as_series(
+pub async fn add_collection_as_series(
     state: State<'_, AppState>,
+    category: String,
     collection_key: String,
     collection_name: String,
     external_ids: Vec<String>,
     section: String,
 ) -> AppResult<AddSeriesResult> {
-    check_section("game", &section)?;
+    let source = match category.as_str() {
+        "game" => "igdb",
+        "movie" => "tmdb",
+        _ => return err("Only games and movies can be added as a provider series."),
+    };
+    check_section(&category, &section)?;
     let mut fetched: Vec<(String, ItemData)> = Vec::new();
     let mut failed: Vec<String> = Vec::new();
     for ext in &external_ids {
-        let exists = state.with_db(|c| Ok(db::find_existing(c, "game", "igdb", ext)?.is_some()))?;
+        let exists = state.with_db(|c| Ok(db::find_existing(c, &category, source, ext)?.is_some()))?;
         if exists {
             continue;
         }
-        match fetch_details(&state, "game", "igdb", ext).await {
+        match fetch_details(&state, &category, source, ext).await {
             Ok(d) => fetched.push((ext.clone(), d)),
             Err(e) => failed.push(format!("{ext}: {e}")),
         }
@@ -310,25 +317,26 @@ pub async fn add_games_as_series(
         let mut ids: Vec<i64> = Vec::new();
         let mut added = 0;
         for (ext, data) in &fetched {
-            ids.push(db::insert_item(&tx, "game", &section, "igdb", Some(ext.as_str()), data)?);
+            ids.push(db::insert_item(&tx, &category, &section, source, Some(ext.as_str()), data)?);
             added += 1;
         }
         for ext in &external_ids {
-            if let Some(id) = db::find_existing(&tx, "game", "igdb", ext)? {
+            if let Some(id) = db::find_existing(&tx, &category, source, ext)? {
                 if !ids.contains(&id) {
                     ids.push(id);
                 }
             }
         }
-        let series_id = if ids.len() < 2 && db::find_series_by_external_id(&tx, "game", &collection_key)?.is_none() {
+        let existing = db::find_series_by_external_id(&tx, &category, &collection_key)?;
+        let series_id = if ids.len() < 2 && existing.is_none() {
             None
         } else {
-            let sid = match db::find_series_by_external_id(&tx, "game", &collection_key)? {
+            let sid = match existing {
                 Some(sid) => sid,
-                None => db::create_series(&tx, "game", &collection_name, Some(collection_key.as_str()))?,
+                None => db::create_series(&tx, &category, &collection_name, Some(collection_key.as_str()))?,
             };
             for id in &ids {
-                db::set_item_series(&tx, "game", *id, Some(sid))?;
+                db::set_item_series(&tx, &category, *id, Some(sid))?;
             }
             Some(sid)
         };

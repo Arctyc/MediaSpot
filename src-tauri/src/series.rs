@@ -1,7 +1,7 @@
-//! Automatic series detection for books and games.
+//! Automatic series detection for books, games and movies.
 //!
-//! Games are grouped only by IGDB collection, so entries of one series join but merely similar
-//! games do not.
+//! Games (IGDB) and movies (TMDB) are grouped only by provider collection, so entries of one
+//! series join but merely similar titles do not.
 //!
 //! Book detection, in order of preference:
 //!   1. Hardcover's own series metadata (`extra.seriesName`), matched case-insensitively.
@@ -118,14 +118,14 @@ fn series_name_of(item: &Item) -> Option<String> {
 
 /// Categories whose items can be grouped into series.
 pub fn supports(category: &str) -> bool {
-    matches!(category, "book" | "game")
+    matches!(category, "book" | "game" | "movie")
 }
 
 /// Try to place an ungrouped item into a series. Returns the series id if grouped.
 pub fn auto_assign(conn: &Connection, category: &str, item_id: i64) -> AppResult<Option<i64>> {
     match category {
         "book" => auto_assign_book(conn, item_id),
-        "game" => auto_assign_game(conn, item_id),
+        "game" | "movie" => auto_assign_collection(conn, category, item_id),
         _ => Ok(None),
     }
 }
@@ -151,21 +151,21 @@ fn collections_of(item: &Item) -> Vec<Collection> {
         .unwrap_or_default()
 }
 
-/// Games join an existing series with the same IGDB collection, or start one with another
-/// ungrouped game from that collection.
-fn auto_assign_game(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
-    let item = db::get_item(conn, "game", item_id)?;
+/// Items join an existing series with the same provider collection, or start one with another
+/// ungrouped item from that collection.
+fn auto_assign_collection(conn: &Connection, category: &str, item_id: i64) -> AppResult<Option<i64>> {
+    let item = db::get_item(conn, category, item_id)?;
     if item.series_id.is_some() {
         return Ok(None);
     }
     let mine = collections_of(&item);
     for c in &mine {
-        if let Some(sid) = db::find_series_by_external_id(conn, "game", &c.key)? {
-            db::set_item_series(conn, "game", item_id, Some(sid))?;
+        if let Some(sid) = db::find_series_by_external_id(conn, category, &c.key)? {
+            db::set_item_series(conn, category, item_id, Some(sid))?;
             return Ok(Some(sid));
         }
     }
-    let others: Vec<Item> = db::list_items_raw(conn, "game", None, true)?
+    let others: Vec<Item> = db::list_items_raw(conn, category, None, true)?
         .into_iter()
         .filter(|o| o.id != item_id)
         .collect();
@@ -175,10 +175,10 @@ fn auto_assign_game(conn: &Connection, item_id: i64) -> AppResult<Option<i64>> {
             .filter(|o| collections_of(o).iter().any(|x| x.key == c.key))
             .collect();
         if !mates.is_empty() {
-            let sid = db::create_series(conn, "game", &c.name, Some(&c.key))?;
-            db::set_item_series(conn, "game", item_id, Some(sid))?;
+            let sid = db::create_series(conn, category, &c.name, Some(&c.key))?;
+            db::set_item_series(conn, category, item_id, Some(sid))?;
             for m in mates {
-                db::set_item_series(conn, "game", m.id, Some(sid))?;
+                db::set_item_series(conn, category, m.id, Some(sid))?;
             }
             return Ok(Some(sid));
         }

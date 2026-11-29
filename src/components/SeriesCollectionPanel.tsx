@@ -10,15 +10,17 @@ interface Props {
   onNotice: (msg: string) => void;
 }
 
-/** Lists every game of the item's provider series, with buttons to add them singly or all at once. */
-export default function SeriesGamesPanel({ item, onChanged, onError, onNotice }: Props) {
+/** Lists every entry of the item's provider series, with buttons to add them singly or all at once. */
+export default function SeriesCollectionPanel({ item, onChanged, onError, onNotice }: Props) {
   const collections = item.extra?.collections ?? [];
-  const sections = CATEGORY_META.game.sections;
+  const category = item.category;
+  const sections = CATEGORY_META[category].sections;
+  const noun = CATEGORY_META[category].noun;
   const [index, setIndex] = useState(0);
   const [games, setGames] = useState<SearchResult[] | null>(null);
   const [loading, setLoading] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
-  const [section, setSection] = useState<Section>("todo");
+  const [section, setSection] = useState<Section>(category === "game" ? "todo" : "active");
 
   if (collections.length === 0) return null;
   const collection = collections[Math.min(index, collections.length - 1)];
@@ -27,7 +29,7 @@ export default function SeriesGamesPanel({ item, onChanged, onError, onNotice }:
     const c = collections[i];
     setLoading(true);
     try {
-      setGames(await api.seriesGames("game", c.key));
+      setGames(await api.seriesGames(category, c.key));
     } catch (e) {
       onError(String(e));
     } finally {
@@ -38,7 +40,7 @@ export default function SeriesGamesPanel({ item, onChanged, onError, onNotice }:
   async function addOne(g: SearchResult) {
     setAdding(g.externalId);
     try {
-      await api.addFromSearch("game", g.source, g.externalId, section);
+      await api.addFromSearch(category, g.source, g.externalId, section);
       await load();
       onChanged();
     } catch (e) {
@@ -52,11 +54,11 @@ export default function SeriesGamesPanel({ item, onChanged, onError, onNotice }:
     if (!games) return;
     setAdding("all");
     try {
-      const r = await api.addGamesAsSeries(collection.key, collection.name, games.map((g) => g.externalId), section);
-      const parts = [`Added ${r.added} game${r.added === 1 ? "" : "s"}`];
+      const r = await api.addCollectionAsSeries(category, collection.key, collection.name, games.map((g) => g.externalId), section);
+      const parts = [`Added ${r.added} ${r.added === 1 ? noun.replace(/s$/, "") : noun}`];
       if (r.seriesId != null) parts.push(`${r.inSeries} in the “${collection.name}” series`);
       onNotice(parts.join(", ") + ".");
-      if (r.failed.length > 0) onError(`${r.failed.length} game(s) could not be added: ${r.failed.join("; ")}`);
+      if (r.failed.length > 0) onError(`${r.failed.length} could not be added: ${r.failed.join("; ")}`);
       await load();
       onChanged();
     } catch (e) {
@@ -79,7 +81,7 @@ export default function SeriesGamesPanel({ item, onChanged, onError, onNotice }:
         )}
         {games == null ? (
           <button className="btn small" onClick={() => load()} disabled={loading}>
-            {loading ? "Loading…" : "Show all games in this series"}
+            {loading ? "Loading…" : `Show all ${noun} in this series`}
           </button>
         ) : (
           <>
@@ -97,7 +99,7 @@ export default function SeriesGamesPanel({ item, onChanged, onError, onNotice }:
 
       {games != null && (
         games.length === 0 ? (
-          <p className="empty">IGDB lists no other games for this series.</p>
+          <p className="empty">No other entries are listed for this series.</p>
         ) : (
           <div className="series-games">
             {games.map((g) => {
@@ -110,7 +112,7 @@ export default function SeriesGamesPanel({ item, onChanged, onError, onNotice }:
                     <div className="series-game-year">{[g.year, g.subtitle].filter(Boolean).join(" · ") || "Release date unknown"}</div>
                   </div>
                   {current ? (
-                    <span className="pill">This game</span>
+                    <span className="pill">This {noun.replace(/s$/, "")}</span>
                   ) : g.inLibrary ? (
                     <span className="pill done">In library</span>
                   ) : (
