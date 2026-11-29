@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { api, Category, CATEGORY_META, SeriesDetail, sectionLabel, seriesTerms } from "../api";
+import { api, Category, CATEGORY_META, SeriesDetail, seriesTerms } from "../api";
 import SearchBar from "./SearchBar";
 import MediaCard from "./MediaCard";
 import { AddExistingBooksDialog, TextPromptDialog } from "./SeriesDialogs";
@@ -73,7 +73,7 @@ export default function SeriesPage({ id, category, onBack, onOpenBook }: Props) 
         <div className="details-topbar"><button className="btn" onClick={onBack}>← Back to {meta.label}</button></div>
         <div className="series-header">
           <div>
-            <div className="details-kicker">{terms.unit[0].toUpperCase() + terms.unit.slice(1)} series · <span className={`pill ${series.section}`}>{sectionLabel(category, series.section)}</span></div>
+            <div className="details-kicker">{terms.unit[0].toUpperCase() + terms.unit.slice(1)} series</div>
             <h1 className="details-title">
               {series.title}
               <button className="icon-btn" title="Rename" onClick={() => setRenaming(true)}>✎</button>

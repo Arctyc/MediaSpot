@@ -1,5 +1,5 @@
 import { ReactNode, useCallback, useRef, useState } from "react";
-import { api, CATEGORY_META, hasSeries, Item, seriesTerms } from "../api";
+import { api, CATEGORY_META, hasSeries, Item, sectionLabel } from "../api";
 import { displaySubtitle, gameRelease } from "../utils";
 import Art from "./Art";
 import DropdownMenu from "./DropdownMenu";
@@ -21,11 +21,13 @@ interface Props {
   onChanged: () => void;
   onError: (msg: string) => void;
   onAddToSeries?: (item: Item) => void;
+  /** Offered for an item that belongs to a series. */
+  onOpenSeries?: (seriesId: number) => void;
   /** Present when the card can be dragged and dropped onto. */
   dnd?: CardDnd;
 }
 
-export default function MediaCard({ item, mode = "library", onOpen, onChanged, onError, onAddToSeries, dnd }: Props) {
+export default function MediaCard({ item, mode = "library", onOpen, onChanged, onError, onAddToSeries, onOpenSeries, dnd }: Props) {
   const meta = CATEGORY_META[item.category];
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmRemove, setConfirmRemove] = useState(false);
@@ -34,7 +36,6 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
 
   const closeMenu = useCallback(() => { setMenuOpen(false); setConfirmRemove(false); }, []);
   const otherSections = meta.sections.filter((s) => s.key !== item.section);
-  const terms = seriesTerms(item.category);
 
   const run = async (fn: () => Promise<unknown>) => {
     setBusy(true);
@@ -57,9 +58,10 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
     else if (tv.caughtUp && !tv.fullyComplete) badge = <span className="card-badge subtle">Up to date</span>;
   }
   if (mode === "series") {
+    const label = sectionLabel(item.category, item.section);
     badge = item.section === "done"
-      ? <span className="card-badge subtle">✓ {terms.done}</span>
-      : <span className="card-badge outline">{terms.notDone}</span>;
+      ? <span className="card-badge subtle">✓ {label}</span>
+      : <span className="card-badge outline">{label}</span>;
   }
   const releaseChip = mode === "library" && item.category === "game" && item.section === "todo"
     ? gameRelease(item).chip
@@ -126,20 +128,11 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
         <DropdownMenu anchorRef={btnRef} open={menuOpen} onClose={closeMenu}>
           <button onClick={() => { closeMenu(); onOpen(item.id); }}>Open details</button>
 
-          {mode === "series" ? (
-            <button
-              disabled={busy}
-              onClick={() => run(() => api.setSection(item.category, item.id, item.section === "done" ? "active" : "done"))}
-            >
-              {item.section === "done" ? terms.markNotDone : terms.markDone}
+          {otherSections.map((s) => (
+            <button key={s.key} disabled={busy} onClick={() => run(() => api.setSection(item.category, item.id, s.key))}>
+              Move to {s.label}
             </button>
-          ) : (
-            otherSections.map((s) => (
-              <button key={s.key} disabled={busy} onClick={() => run(() => api.setSection(item.category, item.id, s.key))}>
-                Move to {s.label}
-              </button>
-            ))
-          )}
+          ))}
 
           {item.category === "tv" && unwatched > 0 && (
             <button disabled={busy} onClick={() => run(() => api.markAllWatched(item.id))}>
@@ -147,6 +140,9 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
             </button>
           )}
 
+          {mode === "library" && item.seriesId != null && onOpenSeries && (
+            <button onClick={() => { closeMenu(); onOpenSeries(item.seriesId!); }}>Open series</button>
+          )}
           {hasSeries(item.category) && mode === "library" && item.seriesId == null && onAddToSeries && (
             <button onClick={() => { closeMenu(); onAddToSeries(item); }}>Add to series…</button>
           )}

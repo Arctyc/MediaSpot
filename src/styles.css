@@ -311,17 +311,16 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .card-chip.released { background: var(--ok); color: #06210f; }
 .card-chip.status { background: #c98a1b; }
 .card-rating.above-chip { bottom: 34px; }
-/* stacked-paper look for a series card */
-.series-card .card-art.stacked { margin-top: 8px; }
-.series-card .card-art.stacked::before,
-.series-card .card-art.stacked::after {
-  content: ""; position: absolute; left: 6px; right: 6px; top: -5px; height: 10px;
-  background: var(--panel-2); border: 1px solid var(--border); border-radius: 6px 6px 0 0; z-index: -1;
+/* card art stack for a series */
+.card-art.stack > .card-badge, .card-art.stack > .card-rating, .card-art.stack > .card-chip, .card-art.stack > .card-kind { z-index: 30; }
+.stack-layer {
+  position: absolute; top: 0; bottom: 0; width: 100%; overflow: hidden; border-radius: 10px;
+  box-shadow: -3px 0 8px rgba(0, 0, 0, .45);
 }
-.series-card .card-art.stacked::after { left: 12px; right: 12px; top: -9px; }
-.series-card { padding-top: 2px; }
-.series-card .card-art { overflow: visible; }
-.series-card .card-art img, .series-card .card-art .placeholder { border-radius: 10px; position: relative; z-index: 0; }
+.stack-layer.behind img, .stack-layer.behind .placeholder { filter: brightness(.6); }
+.stack-layer.front { box-shadow: -4px 0 10px rgba(0, 0, 0, .55); }
+.stack-layer img, .stack-layer .placeholder { width: 100%; height: 100%; object-fit: cover; }
+.series-card .card-controls { z-index: 40; }
 
 .series-header { display: flex; align-items: flex-start; gap: 16px; margin-bottom: 14px; }
 .icon-btn { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 18px; margin-left: 8px; vertical-align: middle; }
@@ -341,3 +340,20 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .check-row input[type="radio"] { accent-color: var(--accent); }
 .check-row .inline { flex: 1; padding: 4px 8px; }
 .check-row .muted { margin-left: auto; }
+/* ---------- series games panel (details) ---------- */
+.series-panel { margin-top: 32px; }
+.series-panel-header { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 12px; }
+.series-panel-header h2 { margin: 0; font-size: 18px; }
+.series-panel-header select { padding: 5px 8px; }
+.series-games { display: flex; flex-direction: column; gap: 8px; }
+.series-game {
+  display: flex; align-items: center; gap: 14px; background: var(--panel);
+  border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
+}
+.series-game.current { border-color: var(--accent); }
+.series-game-thumb { width: 44px; height: 66px; flex-shrink: 0; border-radius: 6px; overflow: hidden; }
+.series-game-thumb img { width: 100%; height: 100%; object-fit: cover; }
+.series-game-thumb .placeholder { font-size: 13px; }
+.series-game-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.series-game-title { font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.series-game-year { color: var(--muted); font-size: 12px; }

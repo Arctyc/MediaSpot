@@ -1,0 +1,129 @@
+import { useState } from "react";
+import { api, CATEGORY_META, Item, SearchResult, Section } from "../api";
+import Art from "./Art";
+
+interface Props {
+  item: Item;
+  /** Called after the library changed so the page can reload. */
+  onChanged: () => void;
+  onError: (msg: string) => void;
+  onNotice: (msg: string) => void;
+}
+
+/** Lists every game of the item's provider series, with buttons to add them singly or all at once. */
+export default function SeriesGamesPanel({ item, onChanged, onError, onNotice }: Props) {
+  const collections = item.extra?.collections ?? [];
+  const sections = CATEGORY_META.game.sections;
+  const [index, setIndex] = useState(0);
+  const [games, setGames] = useState<SearchResult[] | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [adding, setAdding] = useState<string | null>(null);
+  const [section, setSection] = useState<Section>("todo");
+
+  if (collections.length === 0) return null;
+  const collection = collections[Math.min(index, collections.length - 1)];
+
+  async function load(i = index) {
+    const c = collections[i];
+    setLoading(true);
+    try {
+      setGames(await api.seriesGames("game", c.key));
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  async function addOne(g: SearchResult) {
+    setAdding(g.externalId);
+    try {
+      await api.addFromSearch("game", g.source, g.externalId, section);
+      await load();
+      onChanged();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setAdding(null);
+    }
+  }
+
+  async function addAll() {
+    if (!games) return;
+    setAdding("all");
+    try {
+      const r = await api.addGamesAsSeries(collection.key, collection.name, games.map((g) => g.externalId), section);
+      const parts = [`Added ${r.added} game${r.added === 1 ? "" : "s"}`];
+      if (r.seriesId != null) parts.push(`${r.inSeries} in the “${collection.name}” series`);
+      onNotice(parts.join(", ") + ".");
+      if (r.failed.length > 0) onError(`${r.failed.length} game(s) could not be added: ${r.failed.join("; ")}`);
+      await load();
+      onChanged();
+    } catch (e) {
+      onError(String(e));
+    } finally {
+      setAdding(null);
+    }
+  }
+
+  const missing = games?.filter((g) => !g.inLibrary).length ?? 0;
+
+  return (
+    <div className="series-panel">
+      <div className="series-panel-header">
+        <h2>{collection.name} series</h2>
+        {collections.length > 1 && (
+          <select value={index} onChange={(e) => { const i = Number(e.target.value); setIndex(i); setGames(null); }}>
+            {collections.map((c, i) => <option key={c.key} value={i}>{c.name}</option>)}
+          </select>
+        )}
+        {games == null ? (
+          <button className="btn small" onClick={() => load()} disabled={loading}>
+            {loading ? "Loading…" : "Show all games in this series"}
+          </button>
+        ) : (
+          <>
+            <span className="muted small">Add to</span>
+            <select value={section} onChange={(e) => setSection(e.target.value as Section)}>
+              {sections.map((s) => <option key={s.key} value={s.key}>{s.label}</option>)}
+            </select>
+            <button className="btn small primary" onClick={addAll} disabled={adding != null || games.length === 0}>
+              {adding === "all" ? "Adding…" : missing > 0 ? `Add ${missing} missing & group as series` : "Group all as series"}
+            </button>
+            <button className="btn small" onClick={() => setGames(null)}>Hide</button>
+          </>
+        )}
+      </div>
+
+      {games != null && (
+        games.length === 0 ? (
+          <p className="empty">IGDB lists no other games for this series.</p>
+        ) : (
+          <div className="series-games">
+            {games.map((g) => {
+              const current = g.externalId === item.externalId;
+              return (
+                <div className={`series-game${current ? " current" : ""}`} key={g.externalId}>
+                  <div className="series-game-thumb"><Art src={g.imageUrl} title={g.title} /></div>
+                  <div className="series-game-info">
+                    <div className="series-game-title" title={g.title}>{g.title}</div>
+                    <div className="series-game-year">{[g.year, g.subtitle].filter(Boolean).join(" · ") || "Release date unknown"}</div>
+                  </div>
+                  {current ? (
+                    <span className="pill">This game</span>
+                  ) : g.inLibrary ? (
+                    <span className="pill done">In library</span>
+                  ) : (
+                    <button className="btn small" disabled={adding != null} onClick={() => addOne(g)}>
+                      {adding === g.externalId ? "Adding…" : "+ Add"}
+                    </button>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )
+      )}
+    </div>
+  );
+}

@@ -59,6 +59,8 @@ export interface SeriesSummary {
 /** A card in a library grid: a single item or a series. */
 export interface EntryRef { kind: "item" | "series"; id: number; }
 
+export interface AddSeriesResult { added: number; inSeries: number; seriesId: number | null; failed: string[]; }
+
 export interface SeriesDetail { series: SeriesSummary; books: Item[]; }
 export interface LibraryData { items: Item[]; series: SeriesSummary[]; }
 
@@ -217,6 +219,11 @@ export const api = {
   setSeriesRead: (category: Category, seriesId: number, read: boolean) =>
     invoke<SeriesSummary>("set_series_read", { category, seriesId, read }),
   autoGroupSeries: (category: Category) => invoke<number>("auto_group_series", { category }),
+  /** Every game of a provider collection such as "igdb:123", flagged when already in the library. */
+  seriesGames: (category: Category, collectionKey: string) =>
+    invoke<SearchResult[]>("series_games", { category, collectionKey }),
+  addGamesAsSeries: (collectionKey: string, collectionName: string, externalIds: string[], section: Section) =>
+    invoke<AddSeriesResult>("add_games_as_series", { collectionKey, collectionName, externalIds, section }),
 
   // tv
   getEpisodes: (itemId: number) => invoke<Episode[]>("get_episodes", { itemId }),

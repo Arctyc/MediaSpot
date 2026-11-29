@@ -244,38 +244,60 @@ fn links_from_websites(g: &Value) -> Vec<Value> {
     official
 }
 
+const SEARCH_FIELDS: &str = "name,summary,first_release_date,cover.image_id,involved_companies.company.name,\
+     involved_companies.developer,platforms.abbreviation";
+
+fn to_result(g: &Value) -> Option<SearchResult> {
+    let id = g["id"].as_i64()?;
+    let date = unix_date(&g["first_release_date"]);
+    let devs = companies(g, "developer");
+    let platforms: Vec<String> = g["platforms"]
+        .as_array()
+        .map(|a| a.iter().filter_map(|p| s(&p["abbreviation"])).take(4).collect())
+        .unwrap_or_default();
+    Some(SearchResult {
+        source: "igdb".into(),
+        external_id: id.to_string(),
+        title: s(&g["name"]).unwrap_or_else(|| "Untitled".into()),
+        subtitle: join_opts([devs.first().cloned(), (!platforms.is_empty()).then(|| platforms.join(", "))]),
+        summary: s(&g["summary"]),
+        image_url: cover(&g["cover"]["image_id"], "t_cover_big"),
+        year: year_of(&date),
+        in_library: false,
+    })
+}
+
 pub async fn search(state: &AppState, st: &Settings, query: &str) -> AppResult<Vec<SearchResult>> {
     let q = query.replace('\\', "\\\\").replace('"', "\\\"");
-    let body = format!(
-        "search \"{q}\"; \
-         fields name,summary,first_release_date,cover.image_id,involved_companies.company.name,\
-         involved_companies.developer,platforms.abbreviation; \
-         where version_parent = null; limit 25;"
-    );
+    let body = format!("search \"{q}\"; fields {SEARCH_FIELDS}; where version_parent = null; limit 25;");
     let v = igdb_post(state, st, "games", body).await?;
     let arr = v.as_array().cloned().unwrap_or_default();
-    Ok(arr
-        .iter()
-        .filter_map(|g| {
-            let id = g["id"].as_i64()?;
-            let date = unix_date(&g["first_release_date"]);
-            let devs = companies(g, "developer");
-            let platforms: Vec<String> = g["platforms"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|p| s(&p["abbreviation"])).take(4).collect())
-                .unwrap_or_default();
-            Some(SearchResult {
-                source: "igdb".into(),
-                external_id: id.to_string(),
-                title: s(&g["name"]).unwrap_or_else(|| "Untitled".into()),
-                subtitle: join_opts([devs.first().cloned(), (!platforms.is_empty()).then(|| platforms.join(", "))]),
-                summary: s(&g["summary"]),
-                image_url: cover(&g["cover"]["image_id"], "t_cover_big"),
-                year: year_of(&date),
-                in_library: false,
-            })
-        })
-        .collect())
+    Ok(arr.iter().filter_map(to_result).collect())
+}
+
+/// Every game in an IGDB collection (key like "igdb:123"), oldest first. Editions, and where the
+/// provider supports the filter, DLC and expansions, are left out.
+pub async fn collection_games(state: &AppState, st: &Settings, key: &str) -> AppResult<Vec<SearchResult>> {
+    let id: i64 = key
+        .strip_prefix("igdb:")
+        .and_then(|n| n.parse().ok())
+        .ok_or_else(|| AppError::Msg("Invalid IGDB collection key".into()))?;
+    let filters = [
+        format!("collections = ({id}) & version_parent = null & parent_game = null"),
+        format!("collections = ({id}) & version_parent = null"),
+    ];
+    let mut last = None;
+    for f in filters {
+        let body = format!("fields {SEARCH_FIELDS}; where {f}; sort first_release_date asc; limit 100;");
+        match igdb_post(state, st, "games", body).await {
+            Ok(v) => {
+                let arr = v.as_array().cloned().unwrap_or_default();
+                return Ok(arr.iter().filter_map(to_result).collect());
+            }
+            Err(e) => last = Some(e),
+        }
+    }
+    Err(last.unwrap_or_else(|| AppError::Msg("IGDB request failed".into())))
 }
 
 pub async fn details(state: &AppState, st: &Settings, id: &str) -> AppResult<ItemData> {

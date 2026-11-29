@@ -115,6 +115,16 @@ pub struct EntryRef {
     pub id: i64,
 }
 
+/// Outcome of adding a provider series to the library in one go.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AddSeriesResult {
+    pub added: usize,
+    pub in_series: usize,
+    pub series_id: Option<i64>,
+    pub failed: Vec<String>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SeriesDetail {

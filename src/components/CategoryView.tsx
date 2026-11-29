@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Category, CATEGORY_META, EntryRef, hasSeries, Item, LibraryData, Section, SeriesSummary, seriesTerms } from "../api";
+import { bySeriesOrder } from "../utils";
 import type { TvTab } from "../App";
 import SearchBar from "./SearchBar";
 import MediaCard, { CardDnd } from "./MediaCard";
@@ -8,7 +9,10 @@ import WatchNext from "./WatchNext";
 import Upcoming from "./Upcoming";
 import { SeriesPickerDialog } from "./SeriesDialogs";
 
-type Entry = { kind: "series"; series: SeriesSummary } | { kind: "item"; item: Item };
+/** A section card: a loose item, a lone entry of a series, or a stack of two or more entries of a series. */
+type Entry =
+  | { kind: "stack"; series: SeriesSummary; items: Item[] }
+  | { kind: "item"; item: Item; series: SeriesSummary | null };
 
 interface Props {
   category: Category;
@@ -32,6 +36,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   const [overKey, setOverKey] = useState<string | null>(null);
   const [overSection, setOverSection] = useState<Section | null>(null);
   const dragRef = useRef<EntryRef | null>(null);
+  const dragKeyRef = useRef<string | null>(null);
 
   const load = useCallback(async () => {
     try {
@@ -77,6 +82,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
 
   function endDrag() {
     dragRef.current = null;
+    dragKeyRef.current = null;
     setDragging(false);
     setOverKey(null);
     setOverSection(null);
@@ -86,7 +92,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   async function dropOn(section: Section, target: EntryRef | null) {
     const dragged = dragRef.current;
     endDrag();
-    if (!dragged || (target && target.kind === dragged.kind && target.id === dragged.id)) return;
+    if (!dragged) return;
     try {
       await api.moveEntry(category, dragged, section, target);
       onReload();
@@ -95,32 +101,50 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
     }
   }
 
-  function startDrag(ref: EntryRef) {
+  function startDrag(ref: EntryRef, key: string) {
     dragRef.current = ref;
+    dragKeyRef.current = key;
     window.setTimeout(() => { if (dragRef.current === ref) setDragging(true); }, 0);
   }
 
-  const keyOf = (ref: EntryRef) => `${ref.kind}-${ref.id}`;
-
-  /** Series cards and loose items of a section in manual order (series first on ties). */
+  /**
+   * Cards of a section in manual order. A series appears in every section that holds one of its
+   * entries, ordered by the series' own slot; series come before loose items on ties.
+   */
   const entriesOf = (sec: Section): Entry[] => {
-    const entries: Entry[] = [
-      ...(data?.series.filter((s) => s.section === sec) ?? []).map((series): Entry => ({ kind: "series", series })),
-      ...(data?.items.filter((i) => i.section === sec) ?? []).map((item): Entry => ({ kind: "item", item })),
-    ];
-    const rank = (e: Entry) => (e.kind === "series" ? 0 : 1);
-    const tie = (e: Entry) => (e.kind === "series" ? e.series.id : -e.item.id);
-    const order = (e: Entry) => (e.kind === "series" ? e.series.sortOrder : e.item.sortOrder);
+    const seriesById = new Map((data?.series ?? []).map((s) => [s.id, s]));
+    const inSection = (data?.items ?? []).filter((i) => i.section === sec);
+    const groups = new Map<number, Item[]>();
+    const entries: Entry[] = [];
+    for (const item of inSection) {
+      const series = item.seriesId != null ? seriesById.get(item.seriesId) ?? null : null;
+      if (!series) entries.push({ kind: "item", item, series: null });
+      else groups.set(series.id, [...(groups.get(series.id) ?? []), item]);
+    }
+    for (const [sid, items] of groups) {
+      const series = seriesById.get(sid)!;
+      const sorted = [...items].sort(bySeriesOrder);
+      entries.push(sorted.length > 1 ? { kind: "stack", series, items: sorted } : { kind: "item", item: sorted[0], series });
+    }
+    const rank = (e: Entry) => (e.series ? 0 : 1);
+    const tie = (e: Entry) => (e.series ? e.series.id : -(e as { item: Item }).item.id);
+    const order = (e: Entry) => (e.series ? e.series.sortOrder : (e as { item: Item }).item.sortOrder);
     return entries.sort((x, y) => order(x) - order(y) || rank(x) - rank(y) || tie(x) - tie(y));
   };
 
-  const cardDnd = (ref: EntryRef, sec: Section): CardDnd => ({
-    dragging: dragging && dragRef.current?.kind === ref.kind && dragRef.current.id === ref.id,
-    over: overKey === keyOf(ref) && keyOf(dragRef.current ?? { kind: "item", id: -1 }) !== keyOf(ref),
-    onDragStart: () => startDrag(ref),
+  const entryKey = (e: Entry, sec: Section) => (e.series ? `series-${e.series.id}@${sec}` : `item-${(e as { item: Item }).item.id}@${sec}`);
+
+  /**
+   * Drag wiring for one card. Dropping onto a series' card targets the series; dragging any card
+   * of a series moves just its visible entry.
+   */
+  const cardDnd = (key: string, dragged: EntryRef, target: EntryRef, sec: Section): CardDnd => ({
+    dragging: dragging && dragKeyRef.current === key,
+    over: overKey === key && dragKeyRef.current !== key,
+    onDragStart: () => startDrag(dragged, key),
     onDragEnd: endDrag,
-    onDragEnter: () => { setOverKey(keyOf(ref)); setOverSection(null); },
-    onDrop: () => dropOn(sec, ref),
+    onDragEnter: () => { setOverKey(key); setOverSection(null); },
+    onDrop: () => (dragKeyRef.current === key ? endDrag() : dropOn(sec, target)),
   });
 
   return (
@@ -190,28 +214,37 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
                   </p>
                 ) : (
                   <div className="card-grid">
-                    {entries.map((e) =>
-                      e.kind === "series" ? (
-                        <SeriesCard
-                          key={`s${e.series.id}`}
-                          series={e.series}
-                          onOpen={onOpenSeries}
-                          onChanged={onReload}
-                          onError={setError}
-                          dnd={cardDnd({ kind: "series", id: e.series.id }, sec)}
-                        />
-                      ) : (
+                    {entries.map((e) => {
+                      const key = entryKey(e, sec);
+                      if (e.kind === "stack") {
+                        const main = sec === "done" ? e.items[e.items.length - 1] : e.items[0];
+                        return (
+                          <SeriesCard
+                            key={key}
+                            series={e.series}
+                            items={e.items}
+                            onOpen={onOpenSeries}
+                            onOpenItem={onOpenItem}
+                            onChanged={onReload}
+                            onError={setError}
+                            dnd={cardDnd(key, { kind: "item", id: main.id }, { kind: "series", id: e.series.id }, sec)}
+                          />
+                        );
+                      }
+                      const target: EntryRef = e.series ? { kind: "series", id: e.series.id } : { kind: "item", id: e.item.id };
+                      return (
                         <MediaCard
-                          key={e.item.id}
+                          key={key}
                           item={e.item}
                           onOpen={onOpenItem}
+                          onOpenSeries={e.series ? onOpenSeries : undefined}
                           onChanged={onReload}
                           onError={setError}
-                          onAddToSeries={hasSeries(category) ? setPickerItem : undefined}
-                          dnd={cardDnd({ kind: "item", id: e.item.id }, sec)}
+                          onAddToSeries={hasSeries(category) && !e.series ? setPickerItem : undefined}
+                          dnd={cardDnd(key, { kind: "item", id: e.item.id }, target, sec)}
                         />
-                      )
-                    )}
+                      );
+                    })}
                   </div>
                 )}
               </section>

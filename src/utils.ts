@@ -82,3 +82,36 @@ export function gameRelease(item: Item): ReleaseInfo {
 export function displaySubtitle(item: Item): string | null {
   return item.category === "game" && item.section === "todo" ? gameRelease(item).text : item.subtitle;
 }
+
+export interface StackLayout {
+  main: Item;
+  /** Earlier entries, nearest to the main card first. */
+  behind: Item[];
+  /** The next later entry, shown overlapping the main card. */
+  front: Item | null;
+}
+
+/**
+ * Card art layout for the entries of one series within one section, given in series order.
+ * Completed stacks lead with the latest entry; others lead with the earliest.
+ */
+export function stackLayout(items: Item[], section: Item["section"]): StackLayout {
+  const mainIndex = section === "done" ? items.length - 1 : 0;
+  return {
+    main: items[mainIndex],
+    behind: items.slice(0, mainIndex).reverse(),
+    front: items[mainIndex + 1] ?? null,
+  };
+}
+
+/** Series order: position, then release date, then title. */
+export function bySeriesOrder(a: Item, b: Item): number {
+  if ((a.seriesPosition == null) !== (b.seriesPosition == null)) return a.seriesPosition == null ? 1 : -1;
+  if (a.seriesPosition != null && b.seriesPosition != null && a.seriesPosition !== b.seriesPosition) {
+    return a.seriesPosition - b.seriesPosition;
+  }
+  const da = a.releaseDate ?? "";
+  const db = b.releaseDate ?? "";
+  if (da !== db) return da === "" ? 1 : db === "" ? -1 : da < db ? -1 : 1;
+  return a.title.localeCompare(b.title, undefined, { sensitivity: "base" });
+}

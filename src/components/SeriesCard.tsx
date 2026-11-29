@@ -1,19 +1,27 @@
 import { useCallback, useRef, useState } from "react";
-import { api, SeriesSummary, seriesTerms } from "../api";
+import { api, CATEGORY_META, Item, SeriesSummary, seriesTerms } from "../api";
+import { gameRelease, stackLayout } from "../utils";
 import Art from "./Art";
 import DropdownMenu from "./DropdownMenu";
 import type { CardDnd } from "./MediaCard";
 import { TextPromptDialog } from "./SeriesDialogs";
 
+/** Share of the card width exposed by each stacked entry. */
+const PEEK = 9;
+const MAX_BEHIND = 2;
+
 interface Props {
   series: SeriesSummary;
-  onOpen: (id: number) => void;
+  /** The series' entries in this section, in series order. At least two. */
+  items: Item[];
+  onOpen: (seriesId: number) => void;
+  onOpenItem: (id: number) => void;
   onChanged: () => void;
   onError: (msg: string) => void;
   dnd?: CardDnd;
 }
 
-export default function SeriesCard({ series, onOpen, onChanged, onError, dnd }: Props) {
+export default function SeriesCard({ series, items, onOpen, onOpenItem, onChanged, onError, dnd }: Props) {
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirm, setConfirm] = useState<"ungroup" | "delete" | null>(null);
   const [renaming, setRenaming] = useState(false);
@@ -35,8 +43,13 @@ export default function SeriesCard({ series, onOpen, onChanged, onError, dnd }: 
     }
   };
 
-  const allRead = series.section === "done";
   const terms = seriesTerms(series.category);
+  const section = items[0].section;
+  const { main, behind, front } = stackLayout(items, section);
+  const shownBehind = behind.slice(0, MAX_BEHIND);
+  const inset = shownBehind.length * PEEK;
+  const otherSections = CATEGORY_META[series.category].sections.filter((s) => s.key !== section);
+  const releaseChip = series.category === "game" && section === "todo" ? gameRelease(main).chip : null;
 
   return (
     <div
@@ -67,27 +80,41 @@ export default function SeriesCard({ series, onOpen, onChanged, onError, dnd }: 
         dnd.onDrop();
       }}
     >
-      <div className="card-art stacked">
-        <Art src={series.imageUrl} title={series.title} />
-        <span className={`card-badge ${allRead ? "subtle" : ""}`} title={`${terms.unit}s ${terms.progress}`}>
-          {allRead ? `✓ ${terms.allDone}` : `${series.readCount}/${series.bookCount} ${terms.progress}`}
-        </span>
-        <span className="card-kind">SERIES</span>
-        {series.bookCount > 0 && (
-          <div className="card-progress"><div style={{ width: `${Math.round((series.readCount / series.bookCount) * 100)}%` }} /></div>
+      <div className="card-art stack">
+        {[...shownBehind].reverse().map((it, i) => (
+          <div className="stack-layer behind" key={it.id} style={{ left: `${i * PEEK}%`, zIndex: i + 1 }}>
+            <Art src={it.imageUrl} title={it.title} />
+          </div>
+        ))}
+        <div className="stack-layer main" style={{ left: `${inset}%`, right: 0, zIndex: 10 }}>
+          <Art src={main.imageUrl} title={main.title} />
+        </div>
+        {front && (
+          <div className="stack-layer front" style={{ left: `${100 - PEEK}%`, zIndex: 20 }}>
+            <Art src={front.imageUrl} title={front.title} />
+          </div>
         )}
+        <span className="card-badge" title={`${items.length} ${terms.unit}s in this section`}>
+          {items.length} {terms.unit}s
+        </span>
+        {main.rating > 0 && <span className={`card-rating${releaseChip ? " above-chip" : ""}`}>★ {main.rating}</span>}
+        {releaseChip && <span className={`card-chip ${releaseChip.tone}`}>{releaseChip.text.toUpperCase()}</span>}
+        <span className="card-kind">SERIES</span>
       </div>
-      <div className="card-title" title={series.title}>{series.title}</div>
-      <div className="card-sub">{series.bookCount} {terms.unit}{series.bookCount === 1 ? "" : "s"}{series.authors ? ` · ${series.authors}` : ""}</div>
+      <div className="card-title" title={main.title}>{main.title}</div>
+      <div className="card-sub">{series.title}</div>
 
       <div className="card-controls" onClick={(e) => e.stopPropagation()}>
         <button ref={btnRef} className={`card-menu-btn ${menuOpen ? "open" : ""}`} title="Actions"
           onClick={() => (menuOpen ? closeMenu() : setMenuOpen(true))}>⋯</button>
         <DropdownMenu anchorRef={btnRef} open={menuOpen} onClose={closeMenu}>
           <button onClick={() => { closeMenu(); onOpen(series.id); }}>Open series</button>
-          <button disabled={busy} onClick={() => run(() => api.setSeriesRead(series.category, series.id, !allRead))}>
-            {allRead ? `Mark all as ${terms.notDone.toLowerCase()}` : `Mark all as ${terms.done.toLowerCase()}`}
-          </button>
+          <button onClick={() => { closeMenu(); onOpenItem(main.id); }}>Open “{main.title}”</button>
+          {otherSections.map((s) => (
+            <button key={s.key} disabled={busy} onClick={() => run(() => api.setSection(series.category, main.id, s.key))}>
+              Move “{main.title}” to {s.label}
+            </button>
+          ))}
           <button onClick={() => { closeMenu(); setRenaming(true); }}>Rename series…</button>
           <hr />
           {confirm === "ungroup" ? (

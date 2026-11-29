@@ -1,10 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
-import { api, Category, CATEGORY_META, Episode, hasSeries, Item, Section, sectionLabel as labelFor, seriesTerms } from "../api";
+import { api, Category, CATEGORY_META, Episode, hasSeries, Item, Section, sectionLabel as labelFor } from "../api";
 import { displaySubtitle, fmtDate, fmtDateTime } from "../utils";
 import Art from "./Art";
 import StarRating from "./StarRating";
 import EpisodeList from "./EpisodeList";
+import SeriesGamesPanel from "./SeriesGamesPanel";
 
 function tvStatusLine(item: Item): string | null {
   const t = item.tv;
@@ -73,9 +74,7 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
   const genres = item.extra?.genres ?? [];
   const links = item.extra?.links ?? [];
   const inSeries = hasSeries(item.category) && item.seriesId != null;
-  const terms = seriesTerms(item.category);
-  const sectionLabel = (s: Section) =>
-    inSeries ? (s === "done" ? terms.done : terms.notDone) : labelFor(item.category, s);
+  const sectionLabel = (s: Section) => labelFor(item.category, s);
 
   function sectionChangeNotice(before: Section, after: Item) {
     if (before === after.section) return;
@@ -192,15 +191,9 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
             >
               {busy ? "Refreshing…" : "⟳ Refresh"}
             </button>
-            {inSeries ? (
-              <button className="btn" onClick={() => move(item.section === "done" ? "active" : "done")}>
-                {item.section === "done" ? terms.markNotDone : terms.markDone}
-              </button>
-            ) : (
-              otherSections.map((s) => (
-                <button className="btn" key={s.key} onClick={() => move(s.key)}>Move to {s.label}</button>
-              ))
-            )}
+            {otherSections.map((s) => (
+              <button className="btn" key={s.key} onClick={() => move(s.key)}>Move to {s.label}</button>
+            ))}
             {confirmRemove ? (
               <>
                 <button className="btn danger solid" onClick={remove}>Confirm remove</button>
@@ -216,6 +209,10 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
           {item.lastRefreshed && <div className="muted small">Last refreshed {fmtDateTime(item.lastRefreshed)}</div>}
         </div>
       </div>
+
+      {item.category === "game" && (
+        <SeriesGamesPanel item={item} onChanged={load} onError={(m) => setError(m)} onNotice={setNotice} />
+      )}
 
       {item.category === "tv" && (
         <EpisodeList

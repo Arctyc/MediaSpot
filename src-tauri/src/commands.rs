@@ -106,7 +106,7 @@ pub fn list_library(state: State<'_, AppState>, category: String) -> AppResult<L
     check_category(&category)?;
     state.with_db(|c| {
         Ok(LibraryData {
-            items: db::list_items(c, &category, true)?,
+            items: db::list_items(c, &category, false)?,
             series: db::list_series(c, &category)?,
         })
     })
@@ -263,6 +263,78 @@ fn check_series_category(category: &str) -> AppResult<()> {
     } else {
         err(format!("{category} items cannot be grouped into series."))
     }
+}
+
+/// Games of one IGDB collection, flagged with whether they are already in the library.
+#[tauri::command]
+pub async fn series_games(state: State<'_, AppState>, category: String, collection_key: String) -> AppResult<Vec<SearchResult>> {
+    if category != "game" {
+        return err("Only games can list a series from the provider.");
+    }
+    let settings = state.with_db(db::load_settings)?;
+    let mut results = igdb::collection_games(&state, &settings, &collection_key).await?;
+    state.with_db(|c| {
+        for r in results.iter_mut() {
+            r.in_library = db::find_existing(c, &category, &r.source, &r.external_id)?.is_some();
+        }
+        Ok(())
+    })?;
+    Ok(results)
+}
+
+/// Adds the given games (skipping ones already in the library) and groups them all into one series.
+#[tauri::command]
+pub async fn add_games_as_series(
+    state: State<'_, AppState>,
+    collection_key: String,
+    collection_name: String,
+    external_ids: Vec<String>,
+    section: String,
+) -> AppResult<AddSeriesResult> {
+    check_section("game", &section)?;
+    let mut fetched: Vec<(String, ItemData)> = Vec::new();
+    let mut failed: Vec<String> = Vec::new();
+    for ext in &external_ids {
+        let exists = state.with_db(|c| Ok(db::find_existing(c, "game", "igdb", ext)?.is_some()))?;
+        if exists {
+            continue;
+        }
+        match fetch_details(&state, "game", "igdb", ext).await {
+            Ok(d) => fetched.push((ext.clone(), d)),
+            Err(e) => failed.push(format!("{ext}: {e}")),
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    state.with_db(|c| {
+        let tx = c.unchecked_transaction()?;
+        let mut ids: Vec<i64> = Vec::new();
+        let mut added = 0;
+        for (ext, data) in &fetched {
+            ids.push(db::insert_item(&tx, "game", &section, "igdb", Some(ext.as_str()), data)?);
+            added += 1;
+        }
+        for ext in &external_ids {
+            if let Some(id) = db::find_existing(&tx, "game", "igdb", ext)? {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        let series_id = if ids.len() < 2 && db::find_series_by_external_id(&tx, "game", &collection_key)?.is_none() {
+            None
+        } else {
+            let sid = match db::find_series_by_external_id(&tx, "game", &collection_key)? {
+                Some(sid) => sid,
+                None => db::create_series(&tx, "game", &collection_name, Some(collection_key.as_str()))?,
+            };
+            for id in &ids {
+                db::set_item_series(&tx, "game", *id, Some(sid))?;
+            }
+            Some(sid)
+        };
+        tx.commit()?;
+        Ok(AddSeriesResult { added, in_series: if series_id.is_some() { ids.len() } else { 0 }, series_id, failed })
+    })
 }
 
 #[tauri::command]

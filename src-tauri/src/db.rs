@@ -747,14 +747,24 @@ pub fn set_section(conn: &Connection, category: &str, id: i64, section: &str) ->
     place_item(conn, def, id, section, Place::Top)
 }
 
-/// Ungrouped items and series visible in a section, in manual order.
+/// Ungrouped items and series with at least one entry in a section, in manual order.
 fn series_entries(conn: &Connection, def: &CategoryDef, section: &str) -> AppResult<Vec<EntryRef>> {
     let mut rows: Vec<(i64, u8, i64, EntryRef)> = Vec::new();
     for b in list_items_raw(conn, def.key, Some(section), true)? {
         rows.push((b.sort_order, 1, -b.id, EntryRef { kind: EntryKind::Item, id: b.id }));
     }
-    for s in list_series(conn, def.key)?.into_iter().filter(|s| s.section == section) {
-        rows.push((s.sort_order, 0, s.id, EntryRef { kind: EntryKind::Series, id: s.id }));
+    if let Some(table) = def.series_table {
+        let mut stmt = conn.prepare(&format!(
+            "SELECT s.id, s.sort_order FROM {table} s WHERE s.id IN
+               (SELECT series_id FROM {} WHERE section = ?1 AND series_id IS NOT NULL)",
+            def.table
+        ))?;
+        let found = stmt
+            .query_map([section], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        for (id, order) in found {
+            rows.push((order, 0, id, EntryRef { kind: EntryKind::Series, id }));
+        }
     }
     rows.sort_by_key(|r| (r.0, r.1, r.2));
     Ok(rows.into_iter().map(|r| r.3).collect())
@@ -791,10 +801,39 @@ pub fn move_entry(
     }
 
     let tx = conn.unchecked_transaction()?;
+
+    // An item inside a series moves alone but is ordered by its series.
+    let mut moving: Vec<i64> = Vec::new();
+    let dragged = match dragged.kind {
+        EntryKind::Item => {
+            let sid: Option<i64> = tx
+                .query_row(&format!("SELECT series_id FROM {} WHERE id = ?1", def.table), [dragged.id], |r| r.get(0))
+                .optional()?
+                .ok_or_else(not_found)?;
+            moving.push(dragged.id);
+            match sid {
+                Some(id) => EntryRef { kind: EntryKind::Series, id },
+                None => dragged,
+            }
+        }
+        EntryKind::Series => {
+            moving.extend(series_books(&tx, category, dragged.id)?.into_iter().map(|b| b.id));
+            dragged
+        }
+    };
+    for id in moving {
+        if current_section(&tx, def, id)? != section {
+            apply_section(&tx, def, id, section)?;
+        }
+    }
+
     let mut entries = series_entries(&tx, def, section)?;
     let at = match target {
         None => entries.len(),
-        Some(t) if t == dragged => return Ok(()),
+        Some(t) if t == dragged => {
+            tx.commit()?;
+            return Ok(());
+        }
         Some(t) => entries
             .iter()
             .position(|e| *e == t)
@@ -804,21 +843,6 @@ pub fn move_entry(
         entries.remove(i);
     }
     entries.insert(at.min(entries.len()), dragged);
-
-    match dragged.kind {
-        EntryKind::Item => {
-            if current_section(&tx, def, dragged.id)? != section {
-                apply_section(&tx, def, dragged.id, section)?;
-            }
-        }
-        EntryKind::Series => {
-            for b in series_books(&tx, category, dragged.id)? {
-                if b.section != section {
-                    apply_section(&tx, def, b.id, section)?;
-                }
-            }
-        }
-    }
     write_entry_order(&tx, def, &entries)?;
     tx.commit()?;
     Ok(())
