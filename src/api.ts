@@ -218,6 +218,8 @@ export const api = {
   deleteSeries: (category: Category, seriesId: number) => invoke<void>("delete_series", { category, seriesId }),
   setSeriesRead: (category: Category, seriesId: number, read: boolean) =>
     invoke<SeriesSummary>("set_series_read", { category, seriesId, read }),
+  refreshSeries: (category: Category, seriesId: number) =>
+    invoke<RefreshSummary>("refresh_series", { category, seriesId }),
   autoGroupSeries: (category: Category) => invoke<number>("auto_group_series", { category }),
   /** Every game of a provider collection such as "igdb:123", flagged when already in the library. */
   seriesGames: (category: Category, collectionKey: string) =>

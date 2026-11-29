@@ -411,6 +411,25 @@ pub fn set_series_read(state: State<'_, AppState>, category: String, series_id: 
     })
 }
 
+/// Refreshes every online entry of a series from its provider.
+#[tauri::command]
+pub async fn refresh_series(state: State<'_, AppState>, category: String, series_id: i64) -> AppResult<RefreshSummary> {
+    check_series_category(&category)?;
+    let items = state.with_db(|c| db::series_books(c, &category, series_id))?;
+    let mut summary = RefreshSummary { refreshed: 0, failed: 0, errors: Vec::new() };
+    for item in items.iter().filter(|i| i.source != "manual" && i.external_id.is_some()) {
+        match refresh_one(&state, &category, item.id).await {
+            Ok(_) => summary.refreshed += 1,
+            Err(e) => {
+                summary.failed += 1;
+                summary.errors.push(format!("{}: {e}", item.title));
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    }
+    Ok(summary)
+}
+
 #[tauri::command]
 pub fn auto_group_series(state: State<'_, AppState>, category: String) -> AppResult<usize> {
     check_series_category(&category)?;

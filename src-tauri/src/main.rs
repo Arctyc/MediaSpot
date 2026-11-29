@@ -86,6 +86,7 @@ fn main() {
             commands::delete_series,
             commands::set_series_read,
             commands::auto_group_series,
+            commands::refresh_series,
             commands::init_region,
         ])
         .run(tauri::generate_context!())

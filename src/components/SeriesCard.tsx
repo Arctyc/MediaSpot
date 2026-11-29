@@ -54,26 +54,37 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
   const releaseChip = series.category === "game" && section === "todo" ? gameRelease(main).chip : null;
   const allDone = items.every((i) => i.section === "done");
 
-  /** The pointer over a peeking strip previews that entry; elsewhere on the card shows the main card. */
+  const farthestFirst = [...shownBehind].reverse();
+  const width = 100 - inset;
+  const previewBehind = farthestFirst.findIndex((it) => it.id === previewId);
+  const previewFront = front != null && previewId === front.id;
+  /** Shift that slides the layers above a previewed left card clear of it. */
+  const slide = previewBehind >= 0 ? width + previewBehind * PEEK - inset : 0;
+
+  /**
+   * A peeking strip under the pointer previews that entry. The preview holds while the pointer is
+   * anywhere over the revealed art, and clears when it moves onto the strips that slid aside.
+   */
   const onPreviewMove = (e: React.MouseEvent<HTMLDivElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     const x = ((e.clientX - r.left) / r.width) * 100;
-    const farthestFirst = [...shownBehind].reverse();
-    let id: number | null = null;
-    if (x < inset) id = farthestFirst[Math.min(Math.floor(x / PEEK), farthestFirst.length - 1)].id;
-    else if (front && x > 100 - PEEK) id = front.id;
+    const strip = (): number | null =>
+      x < inset ? farthestFirst[Math.min(Math.floor(x / PEEK), farthestFirst.length - 1)].id : null;
+    let id: number | null;
+    if (previewFront) id = x >= inset ? previewId : strip();
+    else if (previewBehind >= 0) id = x < previewBehind * PEEK ? strip() : x < width + previewBehind * PEEK ? previewId : null;
+    else id = strip() ?? (front && x > 100 - PEEK ? front.id : null);
     setPreviewId((cur) => (cur === id ? cur : id));
   };
 
-  /** Every layer has the main card's width; a previewed layer slides over the main card. */
   const layer = (it: Item, cls: string, left: number, z: number) => {
-    const raised = previewId === it.id;
+    const previewing = previewId === it.id;
     return (
       <div
-        className={`stack-layer ${cls}${raised ? " preview" : ""}`}
+        className={`stack-layer ${cls}${previewing ? " preview" : ""}`}
         key={it.id}
         title={it.title}
-        style={{ left: `${raised ? inset : left}%`, width: `${100 - inset}%`, zIndex: raised ? 25 : z }}
+        style={{ left: `${previewFront && previewing ? inset : left}%`, width: `${width}%`, zIndex: previewFront && previewing ? 25 : z }}
       >
         <Art src={it.imageUrl} title={it.title} />
       </div>
@@ -110,11 +121,11 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
       }}
     >
       <div className="card-art stack" onMouseMove={onPreviewMove} onMouseLeave={() => setPreviewId(null)}>
-        {[...shownBehind].reverse().map((it, i) => layer(it, "behind", i * PEEK, i + 1))}
-        <div className="stack-layer main" style={{ left: `${inset}%`, width: `${100 - inset}%`, zIndex: 10 }}>
+        {farthestFirst.map((it, i) => layer(it, "behind", i * PEEK + (i > previewBehind ? slide : 0), i + 1))}
+        <div className="stack-layer main" style={{ left: `${inset + slide}%`, width: `${width}%`, zIndex: 10 }}>
           <Art src={main.imageUrl} title={main.title} />
         </div>
-        {front && layer(front, "front", 100 - PEEK, 20)}
+        {front && layer(front, "front", 100 - PEEK + slide, 20)}
         <span className="card-badge" title={`${items.length} ${terms.unit}s`}>
           {items.length} {terms.unit}s
         </span>

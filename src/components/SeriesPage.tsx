@@ -88,6 +88,18 @@ export default function SeriesPage({ id, category, onBack, onOpenBook }: Props) 
             <button className="btn" disabled={busy} onClick={() => run(() => api.setSeriesRead(category, series.id, !allRead))}>
               {allRead ? `Mark all ${terms.notDone.toLowerCase()}` : `Mark all ${terms.done.toLowerCase()}`}
             </button>
+            <button
+              className="btn"
+              disabled={busy}
+              title={`Refresh every ${terms.unit} in this series from ${meta.provider}`}
+              onClick={() => run(async () => {
+                const r = await api.refreshSeries(category, series.id);
+                if (r.failed > 0) await load();
+                if (r.failed > 0) throw new Error(`${r.failed} ${terms.unit}(s) failed to refresh: ${r.errors.join("; ")}`);
+              })}
+            >
+              {busy ? "Working…" : "⟳ Refresh series"}
+            </button>
             <button className="btn" onClick={() => setAddingExisting(true)}>+ Add from library</button>
             {confirmUngroup ? (
               <>
