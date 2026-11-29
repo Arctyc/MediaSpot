@@ -747,13 +747,19 @@ pub fn set_section(conn: &Connection, category: &str, id: i64, section: &str) ->
     place_item(conn, def, id, section, Place::Top)
 }
 
-/// Ungrouped items and series with at least one entry in a section, in manual order.
+/// Ungrouped items and series shown in a section, in manual order. Game series appear in every
+/// section holding one of their entries; book series only in their most active section.
 fn series_entries(conn: &Connection, def: &CategoryDef, section: &str) -> AppResult<Vec<EntryRef>> {
     let mut rows: Vec<(i64, u8, i64, EntryRef)> = Vec::new();
     for b in list_items_raw(conn, def.key, Some(section), true)? {
         rows.push((b.sort_order, 1, -b.id, EntryRef { kind: EntryKind::Item, id: b.id }));
     }
-    if let Some(table) = def.series_table {
+    if def.key == "book" {
+        // A book series is one card, placed by its most active section.
+        for s in list_series(conn, def.key)?.into_iter().filter(|s| s.section == section) {
+            rows.push((s.sort_order, 0, s.id, EntryRef { kind: EntryKind::Series, id: s.id }));
+        }
+    } else if let Some(table) = def.series_table {
         let mut stmt = conn.prepare(&format!(
             "SELECT s.id, s.sort_order FROM {table} s WHERE s.id IN
                (SELECT series_id FROM {} WHERE section = ?1 AND series_id IS NOT NULL)",
@@ -992,13 +998,14 @@ pub fn series_books(conn: &Connection, category: &str, series_id: i64) -> AppRes
 fn summarize(category: &str, id: i64, title: String, created_at: String, sort_order: i64, books: &[Item]) -> SeriesSummary {
     let book_count = books.len() as i64;
     let read_count = books.iter().filter(|b| b.section == "done").count() as i64;
-    let all_todo = book_count > 0 && books.iter().all(|b| b.section == "todo");
-    let section = if book_count > 0 && read_count == book_count {
-        "done"
-    } else if all_todo {
+    let any = |sec: &str| books.iter().any(|b| b.section == sec);
+    // The most active section that holds an entry.
+    let section = if any("active") {
+        "active"
+    } else if any("todo") {
         "todo"
     } else {
-        "active"
+        "done"
     };
     let mut seen = HashSet::new();
     let authors: Vec<String> = if category == "book" {

@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Category, CATEGORY_META, EntryRef, hasSeries, Item, LibraryData, Section, SeriesSummary, seriesTerms } from "../api";
-import { bySeriesOrder } from "../utils";
+import { bySeriesOrder, stackLayout } from "../utils";
 import type { TvTab } from "../App";
 import SearchBar from "./SearchBar";
 import MediaCard, { CardDnd } from "./MediaCard";
@@ -113,7 +113,12 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
    */
   const entriesOf = (sec: Section): Entry[] => {
     const seriesById = new Map((data?.series ?? []).map((s) => [s.id, s]));
-    const inSection = (data?.items ?? []).filter((i) => i.section === sec);
+    // Book series are one card in their most active section; game series split by section.
+    const wholeSeries = category === "book";
+    const inSection = (data?.items ?? []).filter((i) => {
+      const series = i.seriesId != null ? seriesById.get(i.seriesId) : undefined;
+      return wholeSeries && series ? series.section === sec : i.section === sec;
+    });
     const groups = new Map<number, Item[]>();
     const entries: Entry[] = [];
     for (const item of inSection) {
@@ -217,7 +222,8 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
                     {entries.map((e) => {
                       const key = entryKey(e, sec);
                       if (e.kind === "stack") {
-                        const main = sec === "done" ? e.items[e.items.length - 1] : e.items[0];
+                        const main = stackLayout(e.items).main;
+                        const dragged: EntryRef = category === "book" ? { kind: "series", id: e.series.id } : { kind: "item", id: main.id };
                         return (
                           <SeriesCard
                             key={key}
@@ -227,7 +233,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
                             onOpenItem={onOpenItem}
                             onChanged={onReload}
                             onError={setError}
-                            dnd={cardDnd(key, { kind: "item", id: main.id }, { kind: "series", id: e.series.id }, sec)}
+                            dnd={cardDnd(key, dragged, { kind: "series", id: e.series.id }, sec)}
                           />
                         );
                       }

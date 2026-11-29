@@ -92,11 +92,19 @@ export interface StackLayout {
 }
 
 /**
- * Card art layout for the entries of one series within one section, given in series order.
- * Completed stacks lead with the latest entry; others lead with the earliest.
+ * Card art layout for a stack of series entries given in series order. A book stack holds the
+ * whole series and leads with the entry being read, else the first unread, else the last.
+ * A game stack holds one section's entries: Completed leads with the latest, others the earliest.
  */
-export function stackLayout(items: Item[], section: Item["section"]): StackLayout {
-  const mainIndex = section === "done" ? items.length - 1 : 0;
+export function stackLayout(items: Item[]): StackLayout {
+  let mainIndex: number;
+  if (items[0].category === "book") {
+    const reading = items.findIndex((i) => i.section === "active");
+    const unread = items.findIndex((i) => i.section === "todo");
+    mainIndex = reading >= 0 ? reading : unread >= 0 ? unread : items.length - 1;
+  } else {
+    mainIndex = items[0].section === "done" ? items.length - 1 : 0;
+  }
   return {
     main: items[mainIndex],
     behind: items.slice(0, mainIndex).reverse(),

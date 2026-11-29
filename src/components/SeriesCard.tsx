@@ -12,7 +12,7 @@ const MAX_BEHIND = 2;
 
 interface Props {
   series: SeriesSummary;
-  /** The series' entries in this section, in series order. At least two. */
+  /** The entries the card stacks, in series order. At least two. */
   items: Item[];
   onOpen: (seriesId: number) => void;
   onOpenItem: (id: number) => void;
@@ -26,6 +26,7 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
   const [confirm, setConfirm] = useState<"ungroup" | "delete" | null>(null);
   const [renaming, setRenaming] = useState(false);
   const [busy, setBusy] = useState(false);
+  const [previewId, setPreviewId] = useState<number | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
 
   const closeMenu = useCallback(() => { setMenuOpen(false); setConfirm(null); }, []);
@@ -44,12 +45,40 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
   };
 
   const terms = seriesTerms(series.category);
-  const section = items[0].section;
-  const { main, behind, front } = stackLayout(items, section);
+  const isBook = series.category === "book";
+  const section = isBook ? series.section : items[0].section;
+  const { main, behind, front } = stackLayout(items);
   const shownBehind = behind.slice(0, MAX_BEHIND);
   const inset = shownBehind.length * PEEK;
   const otherSections = CATEGORY_META[series.category].sections.filter((s) => s.key !== section);
   const releaseChip = series.category === "game" && section === "todo" ? gameRelease(main).chip : null;
+  const allDone = items.every((i) => i.section === "done");
+
+  /** The pointer over a peeking strip previews that entry; elsewhere on the card shows the main card. */
+  const onPreviewMove = (e: React.MouseEvent<HTMLDivElement>) => {
+    const r = e.currentTarget.getBoundingClientRect();
+    const x = ((e.clientX - r.left) / r.width) * 100;
+    const farthestFirst = [...shownBehind].reverse();
+    let id: number | null = null;
+    if (x < inset) id = farthestFirst[Math.min(Math.floor(x / PEEK), farthestFirst.length - 1)].id;
+    else if (front && x > 100 - PEEK) id = front.id;
+    setPreviewId((cur) => (cur === id ? cur : id));
+  };
+
+  /** Every layer has the main card's width; a previewed layer slides over the main card. */
+  const layer = (it: Item, cls: string, left: number, z: number) => {
+    const raised = previewId === it.id;
+    return (
+      <div
+        className={`stack-layer ${cls}${raised ? " preview" : ""}`}
+        key={it.id}
+        title={it.title}
+        style={{ left: `${raised ? inset : left}%`, width: `${100 - inset}%`, zIndex: raised ? 25 : z }}
+      >
+        <Art src={it.imageUrl} title={it.title} />
+      </div>
+    );
+  };
 
   return (
     <div
@@ -80,29 +109,21 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
         dnd.onDrop();
       }}
     >
-      <div className="card-art stack">
-        {[...shownBehind].reverse().map((it, i) => (
-          <div className="stack-layer behind" key={it.id} style={{ left: `${i * PEEK}%`, zIndex: i + 1 }}>
-            <Art src={it.imageUrl} title={it.title} />
-          </div>
-        ))}
-        <div className="stack-layer main" style={{ left: `${inset}%`, right: 0, zIndex: 10 }}>
+      <div className="card-art stack" onMouseMove={onPreviewMove} onMouseLeave={() => setPreviewId(null)}>
+        {[...shownBehind].reverse().map((it, i) => layer(it, "behind", i * PEEK, i + 1))}
+        <div className="stack-layer main" style={{ left: `${inset}%`, width: `${100 - inset}%`, zIndex: 10 }}>
           <Art src={main.imageUrl} title={main.title} />
         </div>
-        {front && (
-          <div className="stack-layer front" style={{ left: `${100 - PEEK}%`, zIndex: 20 }}>
-            <Art src={front.imageUrl} title={front.title} />
-          </div>
-        )}
-        <span className="card-badge" title={`${items.length} ${terms.unit}s in this section`}>
+        {front && layer(front, "front", 100 - PEEK, 20)}
+        <span className="card-badge" title={`${items.length} ${terms.unit}s`}>
           {items.length} {terms.unit}s
         </span>
         {main.rating > 0 && <span className={`card-rating${releaseChip ? " above-chip" : ""}`}>★ {main.rating}</span>}
         {releaseChip && <span className={`card-chip ${releaseChip.tone}`}>{releaseChip.text.toUpperCase()}</span>}
         <span className="card-kind">SERIES</span>
       </div>
-      <div className="card-title" title={main.title}>{main.title}</div>
-      <div className="card-sub">{series.title}</div>
+      <div className="card-title" title={series.title}>{series.title}</div>
+      {series.authors && <div className="card-sub">{series.authors}</div>}
 
       <div className="card-controls" onClick={(e) => e.stopPropagation()}>
         <button ref={btnRef} className={`card-menu-btn ${menuOpen ? "open" : ""}`} title="Actions"
@@ -110,11 +131,25 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
         <DropdownMenu anchorRef={btnRef} open={menuOpen} onClose={closeMenu}>
           <button onClick={() => { closeMenu(); onOpen(series.id); }}>Open series</button>
           <button onClick={() => { closeMenu(); onOpenItem(main.id); }}>Open “{main.title}”</button>
-          {otherSections.map((s) => (
-            <button key={s.key} disabled={busy} onClick={() => run(() => api.setSection(series.category, main.id, s.key))}>
-              Move “{main.title}” to {s.label}
-            </button>
-          ))}
+          {isBook ? (
+            <>
+              {otherSections.map((s) => (
+                <button key={s.key} disabled={busy}
+                  onClick={() => run(() => api.moveEntry(series.category, { kind: "series", id: series.id }, s.key, null))}>
+                  Move whole series to {s.label}
+                </button>
+              ))}
+              <button disabled={busy} onClick={() => run(() => api.setSeriesRead(series.category, series.id, !allDone))}>
+                {allDone ? `Mark all as ${terms.notDone.toLowerCase()}` : `Mark all as ${terms.done.toLowerCase()}`}
+              </button>
+            </>
+          ) : (
+            otherSections.map((s) => (
+              <button key={s.key} disabled={busy} onClick={() => run(() => api.setSection(series.category, main.id, s.key))}>
+                Move “{main.title}” to {s.label}
+              </button>
+            ))
+          )}
           <button onClick={() => { closeMenu(); setRenaming(true); }}>Rename series…</button>
           <hr />
           {confirm === "ungroup" ? (

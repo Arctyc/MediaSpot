@@ -314,11 +314,14 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 /* card art stack for a series */
 .card-art.stack > .card-badge, .card-art.stack > .card-rating, .card-art.stack > .card-chip, .card-art.stack > .card-kind { z-index: 30; }
 .stack-layer {
-  position: absolute; top: 0; bottom: 0; width: 100%; overflow: hidden; border-radius: 10px;
-  box-shadow: -3px 0 8px rgba(0, 0, 0, .45);
+  position: absolute; top: 0; bottom: 0; overflow: hidden; border-radius: 10px;
+  box-shadow: 0 0 0 1px rgba(255, 255, 255, .3), -4px 0 10px rgba(0, 0, 0, .75);
+  transition: left .2s ease;
 }
-.stack-layer.behind img, .stack-layer.behind .placeholder { filter: brightness(.6); }
-.stack-layer.front { box-shadow: -4px 0 10px rgba(0, 0, 0, .55); }
+.stack-layer.behind img, .stack-layer.behind .placeholder { filter: brightness(.65); transition: filter .2s ease; }
+.stack-layer.preview img, .stack-layer.preview .placeholder { filter: none; }
+.stack-layer.preview { box-shadow: 0 0 0 1px rgba(255, 255, 255, .45), -6px 0 14px rgba(0, 0, 0, .8); }
+.stack-layer.front { box-shadow: 0 0 0 1px rgba(255, 255, 255, .3), -5px 0 12px rgba(0, 0, 0, .85); }
 .stack-layer img, .stack-layer .placeholder { width: 100%; height: 100%; object-fit: cover; }
 .series-card .card-controls { z-index: 40; }
 
