@@ -56,42 +56,25 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
   const yearList = items.map((i) => i.releaseDate?.slice(0, 4)).filter((y): y is string => !!y && /^\d{4}$/.test(y)).sort();
   const years = yearList.length === 0 ? "" : yearList[0] === yearList[yearList.length - 1] ? yearList[0] : `${yearList[0]} - ${yearList[yearList.length - 1]}`;
 
-  const farthestFirst = [...shownBehind].reverse();
+  // Layers from back to front. Each is a real element, so its hit area always moves with it.
+  const layers: { item: Item; kind: "behind" | "main" | "front"; rest: number; z: number }[] = [
+    ...[...shownBehind].reverse().map((item, i) => ({ item, kind: "behind" as const, rest: i * PEEK, z: i + 1 })),
+    { item: main, kind: "main" as const, rest: inset, z: 10 },
+    ...(front ? [{ item: front, kind: "front" as const, rest: 100 - PEEK, z: 20 }] : []),
+  ];
   const width = 100 - inset;
-  const previewBehind = farthestFirst.findIndex((it) => it.id === previewId);
-  const previewFront = front != null && previewId === front.id;
-  /** Shift that slides the layers above a previewed left card clear of it. */
-  const slide = previewBehind >= 0 ? width + previewBehind * PEEK - inset : 0;
+  const previewIndex = layers.findIndex((l) => l.item.id === previewId);
+  const previewed = previewIndex >= 0 ? layers[previewIndex] : null;
 
   /**
-   * A left strip under the pointer previews that entry, wherever the current preview is. A
-   * preview holds while the pointer is over its revealed art and clears over the strips that slid aside.
+   * Resting layout, except that previewing a left card moves every layer above it off to its right,
+   * and previewing the right card slides it left over the main card.
    */
-  const onPreviewMove = (e: React.MouseEvent<HTMLDivElement>) => {
-    const r = e.currentTarget.getBoundingClientRect();
-    const x = ((e.clientX - r.left) / r.width) * 100;
-    const strip = (): number | null =>
-      x < inset ? farthestFirst[Math.min(Math.floor(x / PEEK), farthestFirst.length - 1)].id : null;
-    let id: number | null;
-    if (x < inset) id = strip();
-    else if (previewFront) id = previewId;
-    else if (previewBehind >= 0) id = x < width + previewBehind * PEEK ? previewId : null;
-    else id = front && x > 100 - PEEK ? front.id : null;
-    setPreviewId((cur) => (cur === id ? cur : id));
-  };
-
-  const layer = (it: Item, cls: string, left: number, z: number) => {
-    const previewing = previewId === it.id;
-    return (
-      <div
-        className={`stack-layer ${cls}${previewing ? " preview" : ""}`}
-        key={it.id}
-        title={it.title}
-        style={{ left: `${previewFront && previewing ? inset : left}%`, width: `${width}%`, zIndex: previewFront && previewing ? 25 : z }}
-      >
-        <Art src={it.imageUrl} title={it.title} />
-      </div>
-    );
+  const leftOf = (idx: number): number => {
+    if (!previewed) return layers[idx].rest;
+    if (previewed.kind === "front") return idx === previewIndex ? inset : layers[idx].rest;
+    if (idx <= previewIndex) return layers[idx].rest;
+    return previewed.rest + width + (idx - previewIndex - 1) * PEEK;
   };
 
   return (
@@ -123,12 +106,24 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
         dnd.onDrop();
       }}
     >
-      <div className="card-art stack" onMouseMove={onPreviewMove} onMouseLeave={() => setPreviewId(null)}>
-        {farthestFirst.map((it, i) => layer(it, "behind", i * PEEK + (i > previewBehind ? slide : 0), i + 1))}
-        <div className="stack-layer main" style={{ left: `${inset + slide}%`, width: `${width}%`, zIndex: 10 }}>
-          <Art src={main.imageUrl} title={main.title} />
-        </div>
-        {front && layer(front, "front", 100 - PEEK + slide, 20)}
+      <div className="card-art stack" onMouseLeave={() => setPreviewId(null)}>
+        {layers.map((l, idx) => {
+          const previewing = previewed === l;
+          return (
+            <div
+              className={`stack-layer ${l.kind}${previewing ? " preview" : ""}`}
+              key={l.item.id}
+              title={l.item.title}
+              style={{ left: `${leftOf(idx)}%`, width: `${width}%`, zIndex: previewing && l.kind === "front" ? 25 : l.z }}
+              onMouseMove={() => {
+                const id = l.kind === "main" ? null : l.item.id;
+                setPreviewId((cur) => (cur === id ? cur : id));
+              }}
+            >
+              <Art src={l.item.imageUrl} title={l.item.title} />
+            </div>
+          );
+        })}
         <span className="card-badge" title={`${items.length} ${terms.unit}s`}>
           {items.length} {terms.unit}s
         </span>

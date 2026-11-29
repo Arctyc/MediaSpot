@@ -312,7 +312,7 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .card-chip.status { background: #c98a1b; }
 .card-rating.above-chip { bottom: 34px; }
 /* card art stack for a series */
-.card-art.stack > .card-badge, .card-art.stack > .card-rating, .card-art.stack > .card-chip, .card-art.stack > .card-kind { z-index: 30; }
+.card-art.stack > .card-badge, .card-art.stack > .card-rating, .card-art.stack > .card-chip, .card-art.stack > .card-kind { z-index: 30; pointer-events: none; }
 .stack-layer {
   position: absolute; top: 0; bottom: 0; overflow: hidden; border-radius: 10px;
   box-shadow: 0 0 0 1px rgba(255, 255, 255, .3), -4px 0 10px rgba(0, 0, 0, .75);
