@@ -124,7 +124,8 @@ export default function EpisodeList({ item, episodes, onShowUpdated, onEpisodesC
                         onChange={(e) => act(() => api.setEpisodeWatched(ep.id, e.target.checked))}
                       />
                       <span className="ep-num">E{ep.number ?? "?"}</span>
-                      <span className="ep-name">{ep.name || `Episode ${ep.number ?? ""}`}</span>
+                      <span className="ep-name">{ep.name || "Title TBA"}</span>
+                      <span className="ep-runtime">{ep.runtime ? `${ep.runtime} min` : "Runtime TBA"}</span>
                       <span className="ep-date">
                         {ep.aired ? (date ? fmtDate(date) : "") : `Airs ${fmtDate(date)}`}
                       </span>

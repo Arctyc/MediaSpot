@@ -27,7 +27,7 @@ export default function Upcoming({ onOpen, reloadKey }: { onOpen: (id: number) =
             <div className="ep-info">
               <button className="link show-link" onClick={() => onOpen(r.showId)}>{r.showTitle}</button>
               <div className="ep-title">
-                <span className="ep-code">{epCode(r.episode.season, r.episode.number)}</span> {r.episode.name || "TBA"}
+                <span className="ep-code">{epCode(r.episode.season, r.episode.number)}</span> {r.episode.name || "Title TBA"}
               </div>
               {r.remaining > 0 && <div className="muted small">+{r.remaining} more announced</div>}
             </div>
