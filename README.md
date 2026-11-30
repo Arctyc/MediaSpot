@@ -5,6 +5,7 @@ A desktop app for keeping track of the movies, TV shows, books, and video games.
 Search for something, add it to your library, and MediaSpot fills in the cover art, description, release dates and other details for you. Everything is stored locally on your computer.
 
 ![TV Shows library view](docs/TV_example.png)
+![TV show details page view](docs/Show_example.png)
 
 ## Features
 
