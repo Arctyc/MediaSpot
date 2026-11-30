@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Category, CATEGORY_META, Episode, hasSeries, Item, Section, sectionLabel as labelFor } from "../api";
-import { displaySubtitle, fmtDate, fmtDateTime } from "../utils";
+import { displaySubtitle, factLabel, fmtDate, fmtDateTime } from "../utils";
 import Art from "./Art";
 import StarRating from "./StarRating";
 import EpisodeList from "./EpisodeList";
@@ -165,7 +165,7 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
           {facts.length > 0 && (
             <dl className="facts">
               {facts.map((f, i) => (
-                <div className="fact" key={i}><dt>{f.label}</dt><dd>{f.value}</dd></div>
+                <div className="fact" key={i}><dt>{factLabel(f.label, f.value)}</dt><dd>{f.value}</dd></div>
               ))}
             </dl>
           )}

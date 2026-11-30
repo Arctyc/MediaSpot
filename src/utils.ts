@@ -18,6 +18,29 @@ export function fmtDate(s?: string | null): string {
   return d ? d.toLocaleDateString(undefined, { year: "numeric", month: "short", day: "numeric" }) : "TBA";
 }
 
+/** Past and future wording for fact labels that hold a date. */
+const TENSE_LABELS: Record<string, [past: string, future: string]> = {
+  Released: ["Released", "Releases"],
+  Releases: ["Released", "Releases"],
+  Premiered: ["Premiered", "Premieres"],
+  Premieres: ["Premiered", "Premieres"],
+  Published: ["Published", "Publishes"],
+  Publishes: ["Published", "Publishes"],
+};
+
+/** A fact label worded for whether its date is in the future. Stored labels may be out of date. */
+export function factLabel(label: string, value: string): string {
+  const pair = TENSE_LABELS[label];
+  if (!pair) return label;
+  const m = /^(\d{4})(?:-(\d{2})-(\d{2}))?/.exec(value.trim());
+  if (!m) return pair[0];
+  const now = new Date();
+  const future = m[2]
+    ? new Date(Number(m[1]), Number(m[2]) - 1, Number(m[3])).getTime() > new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime()
+    : Number(m[1]) > now.getFullYear();
+  return future ? pair[1] : pair[0];
+}
+
 export function fmtDateTime(s?: string | null): string {
   const d = parseDate(s);
   return d ? d.toLocaleString() : "";
