@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, Category, CATEGORY_META, Section, seriesTerms } from "../api";
+import { usePromptRating } from "../ratePrompt";
 
 interface Props {
   category: Category;
@@ -10,6 +11,7 @@ interface Props {
 }
 
 export default function ManualAddDialog({ category, initialTitle, seriesId, onClose, onCreated }: Props) {
+  const promptRating = usePromptRating();
   const meta = CATEGORY_META[category];
   const [title, setTitle] = useState(initialTitle);
   const [subtitle, setSubtitle] = useState("");
@@ -28,7 +30,7 @@ export default function ManualAddDialog({ category, initialTitle, seriesId, onCl
     setSaving(true);
     setError(null);
     try {
-      await api.addManual({
+      const added = await api.addManual({
         category,
         section,
         title: title.trim(),
@@ -39,6 +41,7 @@ export default function ManualAddDialog({ category, initialTitle, seriesId, onCl
         status: category === "tv" ? status : null,
         seriesId: seriesId ?? null,
       });
+      promptRating(added);
       onCreated();
     } catch (e) {
       setError(String(e));

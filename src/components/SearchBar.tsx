@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Category, CATEGORY_META, SearchResult, Section, SectionDef, seriesTerms } from "../api";
+import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
 import ManualAddDialog from "./ManualAddDialog";
 
@@ -23,6 +24,7 @@ export default function SearchBar({ category, onAdded, seriesId, sections }: Pro
   const [showManual, setShowManual] = useState(false);
   const reqId = useRef(0);
   const wrapRef = useRef<HTMLDivElement>(null);
+  const promptRating = usePromptRating();
 
   const runSearch = useCallback(
     async (q: string) => {
@@ -65,7 +67,8 @@ export default function SearchBar({ category, onAdded, seriesId, sections }: Pro
     setAdding(`${r.source}:${r.externalId}`);
     setError(null);
     try {
-      await api.addFromSearch(category, r.source, r.externalId, section, seriesId ?? null);
+      const added = await api.addFromSearch(category, r.source, r.externalId, section, seriesId ?? null);
+      if (!r.inLibrary) promptRating(added);
       setResults((prev) =>
         prev?.map((x) => (x.source === r.source && x.externalId === r.externalId ? { ...x, inLibrary: true } : x)) ?? null
       );

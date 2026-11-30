@@ -7,6 +7,7 @@ import SeriesPage from "./components/SeriesPage";
 import RemakePage from "./components/RemakePage";
 import SettingsPage from "./components/SettingsPage";
 import { PrefsContext } from "./prefs";
+import { RatePromptProvider } from "./ratePrompt";
 
 export type TvTab = "library" | "next" | "upcoming";
 export type Page = Category | "settings";
@@ -23,6 +24,7 @@ export default function App() {
   // Null until the startup category is known.
   const [stack, setStack] = useState<View[] | null>(null);
   const [seriesHoverPreview, setSeriesHoverPreview] = useState(true);
+  const [ratingPrompt, setRatingPrompt] = useState(true);
   const [tvTab, setTvTab] = useState<TvTab>("library");
   const [reloadKey, setReloadKey] = useState(0);
   const [tvSyncing, setTvSyncing] = useState(false);
@@ -36,7 +38,7 @@ export default function App() {
     setStack([p === "settings" ? { kind: "settings" } : { kind: "library", category: p }]);
   };
   const loadPrefs = () =>
-    api.getSettings().then((s) => setSeriesHoverPreview(s.seriesHoverPreview)).catch(() => {});
+    api.getSettings().then((s) => { setSeriesHoverPreview(s.seriesHoverPreview); setRatingPrompt(s.ratingPrompt); }).catch(() => {});
 
   useEffect(() => {
     if (started.current) return;
@@ -127,8 +129,10 @@ export default function App() {
   return (
     <div className="app">
       <Sidebar page={activePage} onNavigate={navigate} />
-      <PrefsContext.Provider value={{ seriesHoverPreview }}>
-        <main className="main">{content}</main>
+      <PrefsContext.Provider value={{ seriesHoverPreview, ratingPrompt }}>
+        <RatePromptProvider enabled={ratingPrompt} onRated={bump}>
+          <main className="main">{content}</main>
+        </RatePromptProvider>
       </PrefsContext.Provider>
     </div>
   );

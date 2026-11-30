@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Category, CATEGORY_META, Episode, hasSeries, Item, Section, sectionLabel as labelFor } from "../api";
 import { displaySubtitle, factLabel, fmtDate, fmtDateTime } from "../utils";
+import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
 import StarRating from "./StarRating";
 import EpisodeList from "./EpisodeList";
@@ -36,6 +37,7 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const promptRating = usePromptRating();
 
   const loadEpisodes = useCallback(async () => {
     setEpisodes(await api.getEpisodes(id));
@@ -82,7 +84,10 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
   }
 
   async function applyShowUpdate(updated: Item) {
-    if (item) sectionChangeNotice(item.section, updated);
+    if (item) {
+      sectionChangeNotice(item.section, updated);
+      if (item.section !== "done") promptRating(updated);
+    }
     setItem(updated);
     await loadEpisodes();
   }
@@ -110,7 +115,12 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
   }
 
   async function move(section: Section) {
-    try { setItem(await api.setSection(category, id, section)); } catch (e) { setError(String(e)); }
+    try {
+      const before = item?.section;
+      const moved = await api.setSection(category, id, section);
+      setItem(moved);
+      if (before !== "done") promptRating(moved);
+    } catch (e) { setError(String(e)); }
   }
 
   async function remove() {

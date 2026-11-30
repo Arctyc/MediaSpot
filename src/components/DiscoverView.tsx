@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, CATEGORY_META, DiscoverResult, Recommendation, Section } from "../api";
 import { inferPlatforms, matchesPlatforms } from "../platforms";
+import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
 import IgnoredDialog from "./IgnoredDialog";
 import PlatformPicker, { PlatformChips } from "./PlatformPicker";
@@ -27,6 +28,7 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   const [adding, setAdding] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const promptRating = usePromptRating();
 
   const load = useCallback(async (refresh: boolean) => {
     if (inFlight.current) return;
@@ -83,7 +85,7 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
     setAdding(key);
     setError(null);
     try {
-      await api.addFromSearch("game", r.source, r.externalId, section);
+      promptRating(await api.addFromSearch("game", r.source, r.externalId, section));
       setAdded((prev) => new Set(prev).add(key));
       onAdded();
     } catch (e) {

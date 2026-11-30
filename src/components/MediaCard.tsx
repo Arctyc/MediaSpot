@@ -1,4 +1,5 @@
 import { ReactNode, useCallback, useRef, useState } from "react";
+import { usePromptRating } from "../ratePrompt";
 import { api, CATEGORY_META, hasSeries, Item, sectionLabel } from "../api";
 import { displaySubtitle, gameRelease } from "../utils";
 import Art from "./Art";
@@ -35,6 +36,7 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
   const [confirmRemove, setConfirmRemove] = useState(false);
   const [busy, setBusy] = useState(false);
   const btnRef = useRef<HTMLButtonElement>(null);
+  const promptRating = usePromptRating();
 
   const closeMenu = useCallback(() => { setMenuOpen(false); setConfirmRemove(false); }, []);
   const otherSections = meta.sections.filter((s) => s.key !== item.section);
@@ -141,13 +143,19 @@ export default function MediaCard({ item, mode = "library", onOpen, onChanged, o
           <button onClick={() => { closeMenu(); onOpen(item.id); }}>Open details</button>
 
           {otherSections.map((s) => (
-            <button key={s.key} disabled={busy} onClick={() => run(() => api.setSection(item.category, item.id, s.key))}>
+            <button key={s.key} disabled={busy} onClick={() => run(async () => {
+              const moved = await api.setSection(item.category, item.id, s.key);
+              if (item.section !== "done") promptRating(moved);
+            })}>
               Move to {s.label}
             </button>
           ))}
 
           {item.category === "tv" && unwatched > 0 && (
-            <button disabled={busy} onClick={() => run(() => api.markAllWatched(item.id))}>
+            <button disabled={busy} onClick={() => run(async () => {
+              const updated = await api.markAllWatched(item.id);
+              if (item.section !== "done") promptRating(updated);
+            })}>
               Mark all aired episodes watched
             </button>
           )}

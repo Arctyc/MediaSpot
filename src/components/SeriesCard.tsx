@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { api, CATEGORY_META, Item, SeriesSummary, seriesTerms } from "../api";
 import { usePrefs } from "../prefs";
+import { usePromptRating } from "../ratePrompt";
 import { gameRelease, stackLayout } from "../utils";
 import Art from "./Art";
 import DropdownMenu from "./DropdownMenu";
@@ -30,6 +31,7 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
   const [previewId, setPreviewId] = useState<number | null>(null);
   const btnRef = useRef<HTMLButtonElement>(null);
   const { seriesHoverPreview } = usePrefs();
+  const promptRating = usePromptRating();
 
   const closeMenu = useCallback(() => { setMenuOpen(false); setConfirm(null); }, []);
 
@@ -157,7 +159,10 @@ export default function SeriesCard({ series, items, onOpen, onOpenItem, onChange
             </>
           ) : (
             otherSections.map((s) => (
-              <button key={s.key} disabled={busy} onClick={() => run(() => api.setSection(series.category, main.id, s.key))}>
+              <button key={s.key} disabled={busy} onClick={() => run(async () => {
+                const moved = await api.setSection(series.category, main.id, s.key);
+                if (main.section !== "done") promptRating(moved);
+              })}>
                 Move “{main.title}” to {s.label}
               </button>
             ))

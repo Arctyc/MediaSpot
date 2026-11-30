@@ -9,6 +9,7 @@ import WatchNext from "./WatchNext";
 import Upcoming from "./Upcoming";
 import { SeriesPickerDialog } from "./SeriesDialogs";
 import DiscoverView from "./DiscoverView";
+import { usePromptRating } from "../ratePrompt";
 
 /** A section card: a loose item, a lone entry of a series, or a stack of two or more entries of a series. */
 type Entry =
@@ -37,6 +38,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   const [dragging, setDragging] = useState(false);
   const [overKey, setOverKey] = useState<string | null>(null);
   const [overSection, setOverSection] = useState<Section | null>(null);
+  const promptRating = usePromptRating();
   const dragRef = useRef<EntryRef | null>(null);
   const dragKeyRef = useRef<string | null>(null);
 
@@ -99,6 +101,11 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
     if (!dragged) return;
     try {
       await api.moveEntry(category, dragged, section, target);
+      if (section === "done" && dragged.kind === "item") {
+        const moved = data?.items.find((i) => i.id === dragged.id);
+        const bulk = category === "book" && moved?.seriesId != null && (data?.series.find((s) => s.id === moved.seriesId)?.bookCount ?? 0) > 1;
+        if (moved && moved.section !== "done" && !bulk) promptRating({ ...moved, section: "done" });
+      }
       onReload();
     } catch (e) {
       setError(String(e));

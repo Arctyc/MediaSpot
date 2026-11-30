@@ -191,6 +191,8 @@ pub struct Settings {
     pub series_hover_preview: bool,
     /// Category shown at startup: a category key, or "last" for the last viewed one.
     pub startup_category: String,
+    /// Whether moving one unrated entry to the finished section asks for a rating.
+    pub rating_prompt: bool,
 }
 
 impl Default for Settings {
@@ -203,6 +205,7 @@ impl Default for Settings {
             igdb_region: String::new(),
             series_hover_preview: true,
             startup_category: "movie".into(),
+            rating_prompt: true,
         }
     }
 }

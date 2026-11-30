@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { api, CATEGORY_META, Item, SearchResult, Section } from "../api";
+import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
 
 interface Props {
@@ -12,6 +13,7 @@ interface Props {
 
 /** Lists every entry of the item's provider series, with buttons to add them singly or all at once. */
 export default function SeriesCollectionPanel({ item, onChanged, onError, onNotice }: Props) {
+  const promptRating = usePromptRating();
   const collections = item.extra?.collections ?? [];
   const category = item.category;
   const sections = CATEGORY_META[category].sections;
@@ -40,7 +42,8 @@ export default function SeriesCollectionPanel({ item, onChanged, onError, onNoti
   async function addOne(g: SearchResult) {
     setAdding(g.externalId);
     try {
-      await api.addFromSearch(category, g.source, g.externalId, section);
+      const added = await api.addFromSearch(category, g.source, g.externalId, section);
+      if (!g.inLibrary) promptRating(added);
       await load();
       onChanged();
     } catch (e) {

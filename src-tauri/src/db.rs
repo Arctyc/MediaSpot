@@ -463,6 +463,7 @@ pub fn load_settings(conn: &Connection) -> AppResult<Settings> {
             "" => Settings::default().startup_category,
             v => v.to_string(),
         },
+        rating_prompt: get("rating_prompt") != "false",
     })
 }
 
@@ -509,6 +510,7 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str) -> AppResult<()> {
 
 pub fn save_settings(conn: &Connection, s: &Settings) -> AppResult<()> {
     let hover = s.series_hover_preview.to_string();
+    let rating_prompt = s.rating_prompt.to_string();
     let pairs = [
         ("tmdb_key", &s.tmdb_key),
         ("igdb_client_id", &s.igdb_client_id),
@@ -517,6 +519,7 @@ pub fn save_settings(conn: &Connection, s: &Settings) -> AppResult<()> {
         ("igdb_region", &s.igdb_region),
         ("series_hover_preview", &hover),
         ("startup_category", &s.startup_category),
+        ("rating_prompt", &rating_prompt),
     ];
     for (k, v) in pairs {
         conn.execute(

@@ -144,6 +144,7 @@ export interface Settings {
   seriesHoverPreview: boolean;
   /** A category key, or "last" for the last viewed category. */
   startupCategory: string;
+  ratingPrompt: boolean;
 }
 
 /** Provider details for something that is not in the library. */

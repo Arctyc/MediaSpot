@@ -1,6 +1,6 @@
 import { useState } from "react";
 
-export default function StarRating({ value, onChange }: { value: number; onChange: (v: number) => void }) {
+export default function StarRating({ value, onChange, bare = false }: { value: number; onChange: (v: number) => void; bare?: boolean }) {
   const [hover, setHover] = useState(0);
   const shown = hover || value;
   return (
@@ -17,8 +17,8 @@ export default function StarRating({ value, onChange }: { value: number; onChang
           {n <= shown ? "★" : "☆"}
         </button>
       ))}
-      <span className="rating-label">{value ? `${value}/10` : "Not rated"}</span>
-      {value > 0 && (
+      {!bare && <span className="rating-label">{value ? `${value}/10` : "Not rated"}</span>}
+      {!bare && value > 0 && (
         <button className="link small" onClick={() => onChange(0)}>Clear</button>
       )}
     </div>

@@ -405,3 +405,15 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .ignored-modal { width: min(560px, 92vw); }
 .ignored-list { max-height: 50vh; overflow-y: auto; }
 .card-ignore { align-self: center; margin-top: 2px; font-size: 12px; color: var(--muted); }
+
+/* ---------- rating prompt ---------- */
+.rate-backdrop { position: fixed; inset: 0; background: rgba(0, 0, 0, .35); z-index: 200; display: flex; align-items: center; justify-content: center; }
+.rate-dialog {
+  position: relative; background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+  padding: 22px 30px 20px; display: flex; flex-direction: column; align-items: center; gap: 12px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, .5); max-width: 92vw;
+}
+.rate-title { font-size: 16px; text-align: center; }
+.rate-close { position: absolute; top: 6px; right: 8px; background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; }
+.rate-close:hover { color: var(--text); }
+.settings-status { position: absolute; right: 28px; top: 28px; font-size: 13px; }

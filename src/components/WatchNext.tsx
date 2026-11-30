@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { api, EpisodeWithShow } from "../api";
 import { epCode, epDate, fmtDate, relativeDays } from "../utils";
+import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
 
 interface Props { onOpen: (id: number) => void; reloadKey: number; onChanged: () => void; }
@@ -9,6 +10,7 @@ export default function WatchNext({ onOpen, reloadKey, onChanged }: Props) {
   const [rows, setRows] = useState<EpisodeWithShow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busyId, setBusyId] = useState<number | null>(null);
+  const promptRating = usePromptRating();
 
   const load = useCallback(async () => {
     try { setRows(await api.watchNext()); } catch (e) { setError(String(e)); }
@@ -19,7 +21,7 @@ export default function WatchNext({ onOpen, reloadKey, onChanged }: Props) {
   async function markWatched(r: EpisodeWithShow) {
     setBusyId(r.episode.id);
     try {
-      await api.setEpisodeWatched(r.episode.id, true);
+      promptRating(await api.setEpisodeWatched(r.episode.id, true));
       await load();
       onChanged();
     } catch (e) {
