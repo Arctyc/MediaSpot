@@ -4,6 +4,7 @@ use reqwest::StatusCode;
 use serde_json::{json, Value};
 
 use super::{check, dedupe, extra, fact, join_opts, name_list, s, year_of};
+use crate::discover::{Candidate, SourceMeta};
 use crate::error::{err, AppError, AppResult};
 use crate::models::{ItemData, SearchResult, Settings};
 use crate::AppState;
@@ -41,9 +42,27 @@ async fn token(state: &AppState, st: &Settings, force: bool) -> AppResult<String
     Ok(tok)
 }
 
+/// Minimum spacing between IGDB requests, keeping well under its four per second limit.
+const MIN_GAP: Duration = Duration::from_millis(300);
+
+/// Waits for this request's slot. Slots are handed out in order across the whole app.
+async fn throttle(state: &AppState) {
+    let wait = {
+        let mut next = state.igdb_next_slot.lock().unwrap_or_else(|e| e.into_inner());
+        let now = Instant::now();
+        let slot = (*next).max(now);
+        *next = slot + MIN_GAP;
+        slot - now
+    };
+    if !wait.is_zero() {
+        tokio::time::sleep(wait).await;
+    }
+}
+
 async fn igdb_post(state: &AppState, st: &Settings, endpoint: &str, body: String) -> AppResult<Value> {
     let mut tok = token(state, st, false).await?;
-    for attempt in 0..2 {
+    for attempt in 0..3u64 {
+        throttle(state).await;
         let resp = state
             .http
             .post(format!("{API}/{endpoint}"))
@@ -57,8 +76,8 @@ async fn igdb_post(state: &AppState, st: &Settings, endpoint: &str, body: String
             tok = token(state, st, true).await?;
             continue;
         }
-        if resp.status() == StatusCode::TOO_MANY_REQUESTS && attempt == 0 {
-            tokio::time::sleep(Duration::from_millis(700)).await;
+        if resp.status() == StatusCode::TOO_MANY_REQUESTS && attempt < 2 {
+            tokio::time::sleep(Duration::from_millis(1000 * (attempt + 1))).await;
             continue;
         }
         let v: Value = check(resp, "IGDB").await?.json().await?;
@@ -401,6 +420,128 @@ pub async fn details(state: &AppState, st: &Settings, id: &str) -> AppResult<Ite
         extra: ex,
         episodes: None,
     })
+}
+
+// ---------------------------------------------------------------- discover
+
+/// Genre and theme ids share one tag space; themes are offset so they never collide.
+const THEME_TAG: i64 = 1000;
+
+fn id_list(v: &Value) -> Vec<i64> {
+    v.as_array().map(|a| a.iter().filter_map(|x| x.as_i64()).collect()).unwrap_or_default()
+}
+
+fn tags_of(g: &Value) -> Vec<i64> {
+    let mut tags = id_list(&g["genres"]);
+    tags.extend(id_list(&g["themes"]).into_iter().map(|t| t + THEME_TAG));
+    tags
+}
+
+fn join_ids(ids: &[i64]) -> String {
+    ids.iter().map(|i| i.to_string()).collect::<Vec<_>>().join(",")
+}
+
+/// Similar games and tags for library games, in a single request.
+pub async fn game_meta(state: &AppState, st: &Settings, ids: &[i64]) -> AppResult<Vec<SourceMeta>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = format!(
+        "fields id,similar_games,genres,themes; where id = ({}); limit {};",
+        join_ids(ids),
+        ids.len().min(500)
+    );
+    let v = igdb_post(state, st, "games", body).await?;
+    Ok(v.as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|g| Some(SourceMeta { id: g["id"].as_i64()?, similar: id_list(&g["similar_games"]), tags: tags_of(g) }))
+        .collect())
+}
+
+/// Well-reviewed games sharing any of the given tags, in a single request. Empty on failure.
+pub async fn tag_candidates(state: &AppState, st: &Settings, tags: &[i64]) -> Vec<Candidate> {
+    let genres: Vec<i64> = tags.iter().copied().filter(|t| *t < THEME_TAG).collect();
+    let themes: Vec<i64> = tags.iter().copied().filter(|t| *t >= THEME_TAG).map(|t| t - THEME_TAG).collect();
+    let mut matches = Vec::new();
+    if !genres.is_empty() {
+        matches.push(format!("genres = [{}]", join_ids(&genres)));
+    }
+    if !themes.is_empty() {
+        matches.push(format!("themes = [{}]", join_ids(&themes)));
+    }
+    if matches.is_empty() {
+        return Vec::new();
+    }
+    let common = "version_parent = null & total_rating_count >= 25 & first_release_date != null";
+    let attempts = [format!("({}) & {common}", matches.join(" | ")), format!("{} & {common}", matches[0])];
+    for filter in attempts {
+        let body = format!(
+            "fields id,genres,themes,total_rating_count; where {filter}; sort total_rating_count desc; limit 150;"
+        );
+        if let Ok(v) = igdb_post(state, st, "games", body).await {
+            return v
+                .as_array()
+                .cloned()
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|g| {
+                    Some(Candidate { id: g["id"].as_i64()?, tags: tags_of(g), rating_count: g["total_rating_count"].as_i64().unwrap_or(0) })
+                })
+                .collect();
+        }
+    }
+    Vec::new()
+}
+
+/// A recommendation candidate with everything needed to show it.
+pub struct Detail {
+    pub candidate: Candidate,
+    pub result: SearchResult,
+    pub tag_names: Vec<(i64, String)>,
+    /// IGDB user and critic rating out of 100.
+    pub rating: Option<i64>,
+}
+
+/// Display data for candidate games, in a single request.
+pub async fn candidate_details(state: &AppState, st: &Settings, ids: &[i64]) -> AppResult<Vec<Detail>> {
+    if ids.is_empty() {
+        return Ok(Vec::new());
+    }
+    let body = format!(
+        "fields {SEARCH_FIELDS},genres.name,themes.name,total_rating,total_rating_count; \
+         where id = ({}) & version_parent = null; limit {};",
+        join_ids(ids),
+        ids.len().min(500)
+    );
+    let v = igdb_post(state, st, "games", body).await?;
+    Ok(v.as_array()
+        .cloned()
+        .unwrap_or_default()
+        .iter()
+        .filter_map(|g| {
+            let result = to_result(g)?;
+            let mut tag_names = Vec::new();
+            for (key, offset) in [("genres", 0), ("themes", THEME_TAG)] {
+                for x in g[key].as_array().into_iter().flatten() {
+                    if let (Some(id), Some(name)) = (x["id"].as_i64(), s(&x["name"])) {
+                        tag_names.push((id + offset, name));
+                    }
+                }
+            }
+            Some(Detail {
+                candidate: Candidate {
+                    id: g["id"].as_i64()?,
+                    tags: tag_names.iter().map(|(t, _)| *t).collect(),
+                    rating_count: g["total_rating_count"].as_i64().unwrap_or(0),
+                },
+                result,
+                tag_names,
+                rating: g["total_rating"].as_f64().map(|r| r.round() as i64),
+            })
+        })
+        .collect())
 }
 
 #[cfg(test)]

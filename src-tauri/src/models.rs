@@ -237,3 +237,29 @@ pub struct AppInfo {
     pub db_path: String,
     pub version: String,
 }
+/// One recommended game, ranked against the library.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Recommendation {
+    pub source: String,
+    pub external_id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub summary: Option<String>,
+    pub image_url: Option<String>,
+    pub year: Option<String>,
+    pub genres: Vec<String>,
+    /// Provider rating out of 100.
+    pub rating: Option<i64>,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DiscoverResult {
+    pub items: Vec<Recommendation>,
+    /// Unix seconds, 0 when nothing has been generated.
+    pub generated_at: i64,
+    /// Seconds until the list can be rebuilt.
+    pub refresh_in: i64,
+}

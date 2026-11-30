@@ -101,6 +101,28 @@ export interface SearchResult {
   inLibrary: boolean;
 }
 
+export interface Recommendation {
+  source: string;
+  externalId: string;
+  title: string;
+  subtitle: string | null;
+  summary: string | null;
+  imageUrl: string | null;
+  year: string | null;
+  genres: string[];
+  /** Provider rating out of 100. */
+  rating: number | null;
+  reason: string;
+}
+
+export interface DiscoverResult {
+  items: Recommendation[];
+  /** Unix seconds, 0 when nothing has been generated. */
+  generatedAt: number;
+  /** Seconds until the list can be rebuilt. */
+  refreshIn: number;
+}
+
 export interface Settings {
   tmdbKey: string;
   igdbClientId: string;
@@ -216,6 +238,7 @@ export const api = {
   search: (category: Category, query: string) => invoke<SearchResult[]>("search", { category, query }),
   addFromSearch: (category: Category, source: string, externalId: string, section: Section, seriesId: number | null = null) =>
     invoke<Item>("add_from_search", { category, source, externalId, section, seriesId }),
+  discoverGames: (refresh: boolean) => invoke<DiscoverResult>("discover_games", { refresh }),
   addManual: (input: ManualInput) => invoke<Item>("add_manual", { input }),
   removeItem: (category: Category, id: number) => invoke<void>("remove_item", { category, id }),
   setSection: (category: Category, id: number, section: Section) =>

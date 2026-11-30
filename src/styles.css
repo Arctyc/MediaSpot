@@ -378,3 +378,12 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 
 /* ---------- picker select ---------- */
 .check-row select.inline { flex: 1; padding: 4px 8px; }
+
+/* ---------- discover ---------- */
+.discover { margin-top: 14px; }
+.discover-bar { display: flex; align-items: center; gap: 10px; }
+.discover-card { align-items: flex-start; }
+.discover-thumb { width: 72px; height: 108px; cursor: default; }
+.discover-title { font-weight: 700; font-size: 15px; }
+.discover-reason { color: var(--accent); font-size: 13px; }
+.discover-more { display: flex; justify-content: center; padding: 18px 0 8px; }

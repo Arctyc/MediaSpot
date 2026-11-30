@@ -3,6 +3,7 @@ use tauri::State;
 
 use crate::api::{self, hardcover, igdb, tmdb, tvmaze};
 use crate::db;
+use crate::discover;
 use crate::error::{err, AppResult};
 use crate::models::*;
 use crate::series;
@@ -568,4 +569,159 @@ pub async fn refresh_all_tv(state: State<'_, AppState>, stale_hours: Option<i64>
         }
     }
     Ok(summary)
+}
+// ---------------------------------------------------------------- discover
+
+const DISCOVER_KEY: &str = "discover_games";
+/// The list is rebuilt at most this often, however it is triggered.
+const DISCOVER_MIN_AGE: i64 = 15 * 60;
+/// A cached list older than this is rebuilt on the next visit.
+const DISCOVER_TTL: i64 = 24 * 60 * 60;
+/// Minimum wait between failed or repeated generation attempts.
+const DISCOVER_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(30);
+const DISCOVER_KEEP: usize = 100;
+const DISCOVER_SHORTLIST: usize = 120;
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct DiscoverCache {
+    signature: String,
+    generated_at: i64,
+    items: Vec<Recommendation>,
+}
+
+struct BusyGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for BusyGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+async fn build_game_recommendations(
+    state: &AppState,
+    settings: &Settings,
+    sources: &[discover::Source],
+) -> AppResult<Vec<Recommendation>> {
+    let owned: std::collections::HashSet<i64> = sources.iter().map(|s| s.id).collect();
+    let mut ranked: Vec<&discover::Source> = sources.iter().collect();
+    ranked.sort_by(|a, b| discover::weight(b.rating).total_cmp(&discover::weight(a.rating)).then(a.id.cmp(&b.id)));
+    let ids: Vec<i64> = ranked.iter().take(500).map(|s| s.id).collect();
+
+    let metas = igdb::game_meta(state, settings, &ids).await?;
+    let profile = discover::build_profile(sources, &metas);
+    let from_tags = igdb::tag_candidates(state, settings, &profile.top_tags(5)).await;
+    let from_similar: Vec<discover::Candidate> =
+        profile.similar.keys().map(|id| discover::Candidate { id: *id, tags: Vec::new(), rating_count: 0 }).collect();
+    let shortlist = discover::shortlist(&profile, vec![from_tags, from_similar], &owned, DISCOVER_SHORTLIST);
+    let details = igdb::candidate_details(state, settings, &shortlist.iter().map(|c| c.id).collect::<Vec<_>>()).await?;
+
+    let titles: std::collections::HashMap<i64, &str> = sources.iter().map(|s| (s.id, s.title.as_str())).collect();
+    let mut scored: Vec<(f64, Recommendation)> = details
+        .into_iter()
+        .filter(|d| d.result.image_url.is_some() && !owned.contains(&d.candidate.id))
+        .map(|d| {
+            let score = profile.score(&d.candidate);
+            let because: Vec<&str> = profile.because(d.candidate.id).iter().filter_map(|i| titles.get(i).copied()).take(2).collect();
+            let mut liked: Vec<&(i64, String)> =
+                d.tag_names.iter().filter(|(t, _)| profile.affinity.get(t).copied().unwrap_or(0.0) > 0.0).collect();
+            liked.sort_by(|a, b| profile.affinity[&b.0].total_cmp(&profile.affinity[&a.0]));
+            let reason = if !because.is_empty() {
+                format!("Similar to {}", because.join(", "))
+            } else if !liked.is_empty() {
+                format!("Matches your taste for {}", liked.iter().take(2).map(|(_, n)| n.as_str()).collect::<Vec<_>>().join(", "))
+            } else {
+                "Popular pick".to_string()
+            };
+            let genres: Vec<String> = d.tag_names.iter().take(4).map(|(_, n)| n.clone()).collect();
+            let r = d.result;
+            (
+                score,
+                Recommendation {
+                    source: r.source,
+                    external_id: r.external_id,
+                    title: r.title,
+                    subtitle: r.subtitle,
+                    summary: r.summary,
+                    image_url: r.image_url,
+                    year: r.year,
+                    genres,
+                    rating: d.rating,
+                    reason,
+                },
+            )
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
+    Ok(scored.into_iter().take(DISCOVER_KEEP).map(|(_, r)| r).collect())
+}
+
+/// Recommended games for the library. Served from a local cache; the provider is contacted only
+/// when the cache is missing, a day old, or the library changed and the cache is at least 15
+/// minutes old. A rebuild makes three IGDB requests, spaced out.
+#[tauri::command]
+pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppResult<DiscoverResult> {
+    use std::sync::atomic::Ordering;
+
+    let settings = state.with_db(db::load_settings)?;
+    let (sources, cache) = state.with_db(|c| {
+        let sources: Vec<discover::Source> = db::list_items_raw(c, "game", None, false)?
+            .into_iter()
+            .filter(|i| i.source == "igdb")
+            .filter_map(|i| {
+                Some(discover::Source { id: i.external_id.as_deref()?.parse().ok()?, title: i.title, rating: i.rating })
+            })
+            .collect();
+        let cache = db::get_setting(c, DISCOVER_KEY)?.and_then(|s| serde_json::from_str::<DiscoverCache>(&s).ok());
+        Ok((sources, cache))
+    })?;
+
+    if sources.is_empty() {
+        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0 });
+    }
+
+    let now = Utc::now().timestamp();
+    let sig = discover::signature(&sources);
+    let rebuild = match &cache {
+        None => true,
+        Some(c) => {
+            let age = now - c.generated_at;
+            age >= DISCOVER_MIN_AGE && (refresh || c.signature != sig || age >= DISCOVER_TTL)
+        }
+    };
+
+    let mut cache = cache;
+    if rebuild {
+        if state.discover_busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
+            return err("Recommendations are already being built.");
+        }
+        let _guard = BusyGuard(&state.discover_busy);
+        {
+            let mut last = state.discover_last_try.lock().unwrap_or_else(|e| e.into_inner());
+            if last.map_or(false, |t| t.elapsed() < DISCOVER_RETRY_GAP) {
+                return err("Please wait a few seconds before trying again.");
+            }
+            *last = Some(std::time::Instant::now());
+        }
+        let items = build_game_recommendations(&state, &settings, &sources).await?;
+        let fresh = DiscoverCache { signature: sig, generated_at: Utc::now().timestamp(), items };
+        let json = serde_json::to_string(&fresh).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
+        state.with_db(|c| db::set_setting(c, DISCOVER_KEY, &json))?;
+        cache = Some(fresh);
+    }
+
+    let cache = cache.expect("cache exists after a rebuild");
+    let items = state.with_db(|c| {
+        let mut out = Vec::with_capacity(cache.items.len());
+        for r in cache.items {
+            if db::find_existing(c, "game", &r.source, &r.external_id)?.is_none() {
+                out.push(r);
+            }
+        }
+        Ok(out)
+    })?;
+    Ok(DiscoverResult {
+        items,
+        generated_at: cache.generated_at,
+        refresh_in: (DISCOVER_MIN_AGE - (Utc::now().timestamp() - cache.generated_at)).max(0),
+    })
 }

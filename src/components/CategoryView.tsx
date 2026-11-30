@@ -8,6 +8,7 @@ import SeriesCard from "./SeriesCard";
 import WatchNext from "./WatchNext";
 import Upcoming from "./Upcoming";
 import { SeriesPickerDialog } from "./SeriesDialogs";
+import DiscoverView from "./DiscoverView";
 
 /** A section card: a loose item, a lone entry of a series, or a stack of two or more entries of a series. */
 type Entry =
@@ -51,7 +52,9 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   useEffect(() => { load(); }, [load, reloadKey]);
 
   const isTv = category === "tv";
-  const tab: TvTab = isTv ? tvTab : "library";
+  const [libTab, setLibTab] = useState<"library" | "discover">("library");
+  const discoverEnabled = category === "game";
+  const tab: TvTab | "discover" = isTv ? tvTab : libTab;
 
   async function refreshAll() {
     setRefreshingAll(true);
@@ -172,17 +175,22 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
         )}
         {!isTv && (
           <div className="subtabs">
-            <button className="subtab active">Library</button>
-            <button className="subtab" disabled title="Coming soon">Discover</button>
+            <button className={`subtab ${tab === "library" ? "active" : ""}`} onClick={() => setLibTab("library")}>Library</button>
+            <button
+              className={`subtab ${tab === "discover" ? "active" : ""}`}
+              disabled={!discoverEnabled}
+              title={discoverEnabled ? undefined : "Coming soon"}
+              onClick={() => setLibTab("discover")}
+            >Discover</button>
             <div className="spacer" />
-            {hasSeries(category) && (
+            {hasSeries(category) && tab === "library" && (
               <button className="btn small" onClick={autoGroup} disabled={grouping}>
                 {grouping ? "Detecting…" : "⧉ Auto-group series"}
               </button>
             )}
           </div>
         )}
-        {hasSeries(category) && (
+        {hasSeries(category) && tab === "library" && (
           <div className="muted small subtabs-hint">
             {category === "game" || category === "movie"
               ? `Series are detected from ${category === "game" ? "IGDB" : "TMDB"} collections. Use a card's ⋯ menu to group manually.`
@@ -267,6 +275,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
           })}
         </>
       )}
+      {tab === "discover" && <DiscoverView onAdded={onReload} />}
       {tab === "next" && <WatchNext onOpen={onOpenItem} reloadKey={reloadKey} onChanged={onReload} />}
       {tab === "upcoming" && <Upcoming onOpen={onOpenItem} reloadKey={reloadKey} />}
 

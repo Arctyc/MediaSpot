@@ -13,7 +13,7 @@ Search for something, add it to your library, and MediaSpot fills in the cover a
 - **Drag and drop** cards to reorder them or move them between sections.
 - **TV tracking:** mark episodes as watched, see what to watch next, and see upcoming episodes.
 - **Series:** Books, games and movies that belong together are grouped into series stacks, with a series page showing every entry and its status. You can also create custom collections.
-- **Ratings:** Give each movie, show, book, or game a 1-10 star rating. In the future, this will be used to aid in discovery recommendations.
+- **Ratings:** Give each movie, show, book, or game a 1-10 star rating. Used to aid in discovery recommendations where applicable.
 
 
 ## API keys

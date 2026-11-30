@@ -3,10 +3,12 @@
 mod api;
 mod commands;
 mod db;
+mod discover;
 mod error;
 mod models;
 mod series;
 
+use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -19,6 +21,12 @@ pub struct AppState {
     pub db: Mutex<Connection>,
     pub http: reqwest::Client,
     pub igdb_token: Mutex<Option<(String, Instant)>>,
+    /// Earliest start time for the next IGDB request.
+    pub igdb_next_slot: Mutex<Instant>,
+    /// Set while recommendations are being generated.
+    pub discover_busy: AtomicBool,
+    /// Last time generation started.
+    pub discover_last_try: Mutex<Option<Instant>>,
     pub db_path: String,
 }
 
@@ -48,6 +56,9 @@ fn main() {
                 db: Mutex::new(conn),
                 http,
                 igdb_token: Mutex::new(None),
+                igdb_next_slot: Mutex::new(Instant::now()),
+                discover_busy: AtomicBool::new(false),
+                discover_last_try: Mutex::new(None),
                 db_path: db_file.to_string_lossy().into_owned(),
             });
             Ok(())
@@ -74,6 +85,7 @@ fn main() {
             commands::watch_next,
             commands::upcoming,
             commands::refresh_all_tv,
+            commands::discover_games,
             commands::series_games,
             commands::add_collection_as_series,
             commands::get_series,
