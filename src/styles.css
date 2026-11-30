@@ -417,3 +417,6 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .rate-close { position: absolute; top: 6px; right: 8px; background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; }
 .rate-close:hover { color: var(--text); }
 .settings-status { position: absolute; right: 28px; top: 28px; font-size: 13px; }
+
+.section-toggle { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; width: 22px; height: 22px; padding: 0; border-radius: 6px; margin-right: -4px; }
+.section-toggle:hover { background: var(--panel-2); color: var(--text); }

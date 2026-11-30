@@ -16,6 +16,8 @@ pub struct SourceMeta {
     pub id: i64,
     pub similar: Vec<i64>,
     pub tags: Vec<i64>,
+    /// IGDB collection (series) ids.
+    pub collections: Vec<i64>,
 }
 
 /// A game that might be recommended. Tags are empty when not yet known.
@@ -104,6 +106,18 @@ pub fn shortlist(profile: &Profile, pools: Vec<Vec<Candidate>>, owned: &HashSet<
     v.into_iter().take(n).map(|(_, c)| c).collect()
 }
 
+/// A game counts as new when it releases within this many seconds before now, or later.
+pub const RECENT_SECS: i64 = 365 * 24 * 60 * 60;
+
+/// Series the library already has are left out of recommendations except for new or upcoming
+/// entries. Unknown release dates count as upcoming.
+pub fn keep_despite_series(owned_collections: &HashSet<i64>, collections: &[i64], released: Option<i64>, now: i64) -> bool {
+    if !collections.iter().any(|c| owned_collections.contains(c)) {
+        return true;
+    }
+    released.map_or(true, |r| r >= now - RECENT_SECS)
+}
+
 /// A stable fingerprint of the library inputs, used to notice when the library changed.
 pub fn signature(sources: &[Source]) -> String {
     let mut parts: Vec<(i64, i64)> = sources.iter().map(|s| (s.id, s.rating)).collect();
@@ -127,7 +141,7 @@ mod tests {
     }
 
     fn meta(id: i64, similar: &[i64], tags: &[i64]) -> SourceMeta {
-        SourceMeta { id, similar: similar.to_vec(), tags: tags.to_vec() }
+        SourceMeta { id, similar: similar.to_vec(), tags: tags.to_vec(), collections: Vec::new() }
     }
 
     fn cand(id: i64, tags: &[i64], count: i64) -> Candidate {
@@ -168,6 +182,19 @@ mod tests {
         let out = shortlist(&p, vec![vec![cand(10, &[], 0)], vec![cand(10, &[5], 50), cand(11, &[5], 50), cand(12, &[5], 50)]], &owned, 5);
         let ids: Vec<i64> = out.iter().map(|c| c.id).collect();
         assert_eq!(ids, vec![10, 12]);
+    }
+
+    #[test]
+    fn owned_series_only_lets_new_entries_through() {
+        let owned: HashSet<i64> = [7].into_iter().collect();
+        let now = 1_700_000_000;
+        let year = RECENT_SECS;
+        assert!(keep_despite_series(&owned, &[9], Some(now - 5 * year), now));
+        assert!(!keep_despite_series(&owned, &[7, 9], Some(now - 5 * year), now));
+        assert!(keep_despite_series(&owned, &[7], Some(now - year / 2), now));
+        assert!(keep_despite_series(&owned, &[7], Some(now + year), now));
+        assert!(keep_despite_series(&owned, &[7], None, now));
+        assert!(keep_despite_series(&owned, &[], Some(now - 5 * year), now));
     }
 
     #[test]

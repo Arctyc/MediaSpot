@@ -39,6 +39,10 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   const [overKey, setOverKey] = useState<string | null>(null);
   const [overSection, setOverSection] = useState<Section | null>(null);
   const promptRating = usePromptRating();
+  const collapseKey = `mediaspot.collapsed.${category}`;
+  const [collapsed, setCollapsed] = useState<Record<string, boolean>>(() => {
+    try { return JSON.parse(localStorage.getItem(collapseKey) ?? "{}"); } catch { return {}; }
+  });
   const dragRef = useRef<EntryRef | null>(null);
   const dragKeyRef = useRef<string | null>(null);
 
@@ -85,6 +89,50 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
       setGrouping(false);
     }
   }
+
+  const toggleCollapsed = (sec: Section) => {
+    setCollapsed((prev) => {
+      const next = { ...prev, [sec]: !prev[sec] };
+      try { localStorage.setItem(collapseKey, JSON.stringify(next)); } catch { /* storage unavailable */ }
+      return next;
+    });
+  };
+
+  // While a card is held, scroll the page near its top and bottom edges and on the mouse wheel.
+  useEffect(() => {
+    if (!dragging) return;
+    const scroller = document.querySelector<HTMLElement>(".main");
+    if (!scroller) return;
+    const ZONE = 110;
+    const MAX = 26;
+    let y: number | null = null;
+    let frame = 0;
+    const onOver = (e: DragEvent) => { y = e.clientY; };
+    const onWheel = (e: WheelEvent) => {
+      e.preventDefault();
+      scroller.scrollTop += e.deltaY;
+    };
+    const tick = () => {
+      if (y != null) {
+        const rect = scroller.getBoundingClientRect();
+        const top = rect.top + (scroller.querySelector<HTMLElement>(".view-header")?.offsetHeight ?? 0);
+        const bottom = rect.bottom;
+        let dy = 0;
+        if (y < top + ZONE) dy = -MAX * Math.min(1, (top + ZONE - y) / ZONE);
+        else if (y > bottom - ZONE) dy = MAX * Math.min(1, (y - (bottom - ZONE)) / ZONE);
+        if (dy !== 0) scroller.scrollTop += Math.sign(dy) * Math.max(1, Math.round(Math.abs(dy)));
+      }
+      frame = requestAnimationFrame(tick);
+    };
+    document.addEventListener("dragover", onOver, true);
+    window.addEventListener("wheel", onWheel, { passive: false });
+    frame = requestAnimationFrame(tick);
+    return () => {
+      document.removeEventListener("dragover", onOver, true);
+      window.removeEventListener("wheel", onWheel);
+      cancelAnimationFrame(frame);
+    };
+  }, [dragging]);
 
   function endDrag() {
     dragRef.current = null;
@@ -231,10 +279,18 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
                 onDrop={(e) => { e.preventDefault(); dropOn(sec, null); }}
               >
                 <div className="section-header">
+                  <button
+                    className="section-toggle"
+                    aria-expanded={!collapsed[sec]}
+                    title={collapsed[sec] ? `Expand ${label}` : `Collapse ${label}`}
+                    onClick={() => toggleCollapsed(sec)}
+                  >
+                    {collapsed[sec] ? "▸" : "▾"}
+                  </button>
                   <h2>{label}</h2>
                   <span className="count">{entries.length}</span>
                 </div>
-                {entries.length === 0 ? (
+                {collapsed[sec] ? null : entries.length === 0 ? (
                   <p className="empty">
                     {secIndex === 0
                       ? `Nothing in ${label} yet. Use the search bar above to add ${meta.noun}.`

@@ -573,6 +573,7 @@ pub async fn refresh_all_tv(state: State<'_, AppState>, stale_hours: Option<i64>
 // ---------------------------------------------------------------- discover
 
 const DISCOVER_KEY: &str = "discover_games";
+const DISCOVER_VERSION: u32 = 2;
 /// The list is rebuilt at most this often, however it is triggered.
 const DISCOVER_MIN_AGE: i64 = 15 * 60;
 /// A cached list older than this is rebuilt on the next visit.
@@ -588,6 +589,9 @@ const PLATFORM_LIST_TTL: i64 = 30 * 24 * 60 * 60;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DiscoverCache {
+    /// Lists saved by older versions are rebuilt once.
+    #[serde(default)]
+    version: u32,
     signature: String,
     generated_at: i64,
     items: Vec<Recommendation>,
@@ -614,6 +618,8 @@ async fn build_game_recommendations(
 
     let metas = igdb::game_meta(state, settings, &ids).await?;
     let profile = discover::build_profile(sources, &metas);
+    let owned_collections: std::collections::HashSet<i64> = metas.iter().flat_map(|m| m.collections.iter().copied()).collect();
+    let now = Utc::now().timestamp();
     let from_tags = igdb::tag_candidates(state, settings, &profile.top_tags(5)).await;
     let from_similar: Vec<discover::Candidate> =
         profile.similar.keys().map(|id| discover::Candidate { id: *id, tags: Vec::new(), rating_count: 0 }).collect();
@@ -624,6 +630,7 @@ async fn build_game_recommendations(
     let mut scored: Vec<(f64, Recommendation)> = details
         .into_iter()
         .filter(|d| d.result.image_url.is_some() && !owned.contains(&d.candidate.id))
+        .filter(|d| discover::keep_despite_series(&owned_collections, &d.collections, d.released, now))
         .map(|d| {
             let score = profile.score(&d.candidate);
             let because: Vec<&str> = profile.because(d.candidate.id).iter().filter_map(|i| titles.get(i).copied()).take(2).collect();
@@ -693,8 +700,7 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
     let sig = discover::signature(&sources);
     let rebuild = match &cache {
         None => true,
-        // Lists saved before platform data existed are rebuilt once.
-        Some(c) if !c.items.is_empty() && c.items.iter().all(|i| i.platforms.is_empty()) => true,
+        Some(c) if c.version < DISCOVER_VERSION => true,
         Some(c) => {
             let age = now - c.generated_at;
             age >= DISCOVER_MIN_AGE && (refresh || c.signature != sig || age >= DISCOVER_TTL)
@@ -715,7 +721,7 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
             *last = Some(std::time::Instant::now());
         }
         let items = build_game_recommendations(&state, &settings, &sources, &ignored_ids).await?;
-        let fresh = DiscoverCache { signature: sig, generated_at: Utc::now().timestamp(), items };
+        let fresh = DiscoverCache { version: DISCOVER_VERSION, signature: sig, generated_at: Utc::now().timestamp(), items };
         let json = serde_json::to_string(&fresh).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
         state.with_db(|c| db::set_setting(c, DISCOVER_KEY, &json))?;
         cache = Some(fresh);

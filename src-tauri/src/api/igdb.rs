@@ -447,7 +447,7 @@ pub async fn game_meta(state: &AppState, st: &Settings, ids: &[i64]) -> AppResul
         return Ok(Vec::new());
     }
     let body = format!(
-        "fields id,similar_games,genres,themes; where id = ({}); limit {};",
+        "fields id,similar_games,genres,themes,collections; where id = ({}); limit {};",
         join_ids(ids),
         ids.len().min(500)
     );
@@ -456,7 +456,7 @@ pub async fn game_meta(state: &AppState, st: &Settings, ids: &[i64]) -> AppResul
         .cloned()
         .unwrap_or_default()
         .iter()
-        .filter_map(|g| Some(SourceMeta { id: g["id"].as_i64()?, similar: id_list(&g["similar_games"]), tags: tags_of(g) }))
+        .filter_map(|g| Some(SourceMeta { id: g["id"].as_i64()?, similar: id_list(&g["similar_games"]), tags: tags_of(g), collections: id_list(&g["collections"]) }))
         .collect())
 }
 
@@ -510,6 +510,10 @@ pub struct Detail {
     pub result: SearchResult,
     pub tag_names: Vec<(i64, String)>,
     pub platforms: Vec<String>,
+    /// IGDB collection (series) ids.
+    pub collections: Vec<i64>,
+    /// First release as unix seconds.
+    pub released: Option<i64>,
     /// IGDB user and critic rating out of 100.
     pub rating: Option<i64>,
 }
@@ -520,7 +524,7 @@ pub async fn candidate_details(state: &AppState, st: &Settings, ids: &[i64]) -> 
         return Ok(Vec::new());
     }
     let body = format!(
-        "fields {SEARCH_FIELDS},genres.name,themes.name,platforms.name,total_rating,total_rating_count; \
+        "fields {SEARCH_FIELDS},genres.name,themes.name,platforms.name,collections,first_release_date,total_rating,total_rating_count; \
          where id = ({}) & version_parent = null; limit {};",
         join_ids(ids),
         ids.len().min(500)
@@ -549,6 +553,8 @@ pub async fn candidate_details(state: &AppState, st: &Settings, ids: &[i64]) -> 
                 result,
                 tag_names,
                 platforms: g["platforms"].as_array().into_iter().flatten().filter_map(|p| s(&p["name"])).collect(),
+                collections: id_list(&g["collections"]),
+                released: g["first_release_date"].as_i64(),
                 rating: g["total_rating"].as_f64().map(|r| r.round() as i64),
             })
         })
