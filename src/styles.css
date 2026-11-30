@@ -388,7 +388,7 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .discover-reason { color: var(--accent); font-size: 13px; }
 .platform-picker { position: relative; }
 .platform-pop {
-  position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; width: 380px; max-width: 92vw;
+  position: absolute; left: 0; top: calc(100% + 6px); z-index: 60; width: 380px; max-width: 92vw;
   background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
   display: flex; flex-direction: column; gap: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, .4);
 }
@@ -420,3 +420,6 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 
 .section-toggle { background: none; border: none; color: var(--muted); cursor: pointer; font-size: 14px; width: 22px; height: 22px; padding: 0; border-radius: 6px; margin-right: -4px; }
 .section-toggle:hover { background: var(--panel-2); color: var(--text); }
+.year-range { display: flex; align-items: center; gap: 6px; }
+.year-range input { width: 64px; padding: 4px 8px; font-size: 13px; text-align: center; }
+.year-range input.invalid { border-color: var(--danger, #e5484d); }

@@ -89,6 +89,8 @@ fn main() {
             commands::ignore_game,
             commands::unignore_game,
             commands::list_ignored_games,
+            commands::get_discover_years,
+            commands::set_discover_years,
             commands::get_discover_platforms,
             commands::set_discover_platforms,
             commands::list_platforms,

@@ -117,6 +117,11 @@ export interface Recommendation {
   platforms: string[];
 }
 
+export interface YearRange {
+  min: number | null;
+  max: number | null;
+}
+
 export interface IgnoredGame {
   source: string;
   externalId: string;
@@ -254,6 +259,8 @@ export const api = {
   ignoreGame: (game: IgnoredGame) => invoke<void>("ignore_game", { game }),
   unignoreGame: (source: string, externalId: string) => invoke<void>("unignore_game", { source, externalId }),
   listIgnoredGames: () => invoke<IgnoredGame[]>("list_ignored_games"),
+  getDiscoverYears: () => invoke<YearRange>("get_discover_years"),
+  setDiscoverYears: (range: YearRange) => invoke<void>("set_discover_years", { range }),
   getDiscoverPlatforms: () => invoke<string[] | null>("get_discover_platforms"),
   setDiscoverPlatforms: (platforms: string[]) => invoke<void>("set_discover_platforms", { platforms }),
   listPlatforms: () => invoke<string[]>("list_platforms"),

@@ -1,20 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, CATEGORY_META, DiscoverResult, Recommendation, Section } from "../api";
+import { api, CATEGORY_META, DiscoverResult, Recommendation, Section, YearRange } from "../api";
 import { inferPlatforms, matchesPlatforms } from "../platforms";
 import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
 import IgnoredDialog from "./IgnoredDialog";
+import YearRangeFilter from "./YearRangeFilter";
 import PlatformPicker, { PlatformChips } from "./PlatformPicker";
 
 const SHOWN = 100;
-
-function ago(unix: number): string {
-  const mins = Math.max(0, Math.round((Date.now() / 1000 - unix) / 60));
-  if (mins < 1) return "just now";
-  if (mins < 60) return `${mins} min ago`;
-  const hours = Math.round(mins / 60);
-  return hours < 48 ? `${hours} h ago` : `${Math.round(hours / 24)} days ago`;
-}
 
 export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   const [result, setResult] = useState<DiscoverResult | null>(null);
@@ -28,10 +21,15 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   const [adding, setAdding] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlight = useRef(false);
+  const queued = useRef(false);
+  const [years, setYears] = useState<YearRange | null>(null);
   const promptRating = usePromptRating();
 
-  const load = useCallback(async (refresh: boolean) => {
-    if (inFlight.current) return;
+  const load = useCallback(async (refresh: boolean): Promise<void> => {
+    if (inFlight.current) {
+      queued.current = true;
+      return;
+    }
     inFlight.current = true;
     setLoading(true);
     setError(null);
@@ -43,6 +41,10 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
     } finally {
       inFlight.current = false;
       setLoading(false);
+    }
+    if (queued.current) {
+      queued.current = false;
+      await load(false);
     }
   }, []);
 
@@ -61,6 +63,18 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
       }
     })();
   }, []);
+
+  useEffect(() => { api.getDiscoverYears().then(setYears).catch((e) => setError(String(e))); }, []);
+
+  async function saveYears(next: YearRange) {
+    setYears(next);
+    try {
+      await api.setDiscoverYears(next);
+      await load(false);
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   async function savePlatforms(next: string[]) {
     setPlatforms(next);
@@ -108,13 +122,9 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   return (
     <div className="discover">
       <div className="discover-bar">
-        <span className="muted small">
-          {result && result.generatedAt > 0
-            ? `Picked from your library and ratings, which stay on this computer. Updated ${ago(result.generatedAt)}.`
-            : "Picked from your library and ratings, which stay on this computer."}
-        </span>
-        <div className="spacer" />
         {platformsKnown && platforms !== null && <PlatformPicker selected={platforms} onChange={savePlatforms} />}
+        {years && <YearRangeFilter value={years} onChange={saveYears} />}
+        <div className="spacer" />
         {result && result.ignoredCount > 0 && (
           <button className="btn small" onClick={() => setShowIgnored(true)} title="View and restore ignored games">
             Ignored ({result.ignoredCount})
@@ -158,7 +168,9 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
         <p className="empty">
           {available.length > 0
             ? "No picks match your platforms. Add more platforms, or refresh picks later for a wider search."
-            : "No recommendations left. Try again after the next refresh."}
+            : years && (years.min != null || years.max != null)
+              ? "No recommendations found for those release years. Try a wider range."
+              : "No recommendations left. Try again after the next refresh."}
         </p>
       )}
 

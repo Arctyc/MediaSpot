@@ -584,6 +584,7 @@ const DISCOVER_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(3
 const DISCOVER_KEEP: usize = 300;
 const DISCOVER_SHORTLIST: usize = 320;
 const PLATFORMS_KEY: &str = "discover_platforms";
+const YEARS_KEY: &str = "discover_years";
 const PLATFORM_LIST_KEY: &str = "igdb_platform_names";
 const PLATFORM_LIST_TTL: i64 = 30 * 24 * 60 * 60;
 
@@ -592,6 +593,8 @@ struct DiscoverCache {
     /// Lists saved by older versions are rebuilt once.
     #[serde(default)]
     version: u32,
+    #[serde(default)]
+    years: YearRange,
     signature: String,
     generated_at: i64,
     items: Vec<Recommendation>,
@@ -610,7 +613,9 @@ async fn build_game_recommendations(
     settings: &Settings,
     sources: &[discover::Source],
     ignored: &std::collections::HashSet<i64>,
+    years: &YearRange,
 ) -> AppResult<Vec<Recommendation>> {
+    let bounds = discover::year_bounds(years);
     let owned: std::collections::HashSet<i64> = sources.iter().map(|s| s.id).chain(ignored.iter().copied()).collect();
     let mut ranked: Vec<&discover::Source> = sources.iter().collect();
     ranked.sort_by(|a, b| discover::weight(b.rating).total_cmp(&discover::weight(a.rating)).then(a.id.cmp(&b.id)));
@@ -620,7 +625,7 @@ async fn build_game_recommendations(
     let profile = discover::build_profile(sources, &metas);
     let owned_collections: std::collections::HashSet<i64> = metas.iter().flat_map(|m| m.collections.iter().copied()).collect();
     let now = Utc::now().timestamp();
-    let from_tags = igdb::tag_candidates(state, settings, &profile.top_tags(5)).await;
+    let from_tags = igdb::tag_candidates(state, settings, &profile.top_tags(5), bounds).await;
     let from_similar: Vec<discover::Candidate> =
         profile.similar.keys().map(|id| discover::Candidate { id: *id, tags: Vec::new(), rating_count: 0 }).collect();
     let shortlist = discover::shortlist(&profile, vec![from_tags, from_similar], &owned, DISCOVER_SHORTLIST);
@@ -630,6 +635,7 @@ async fn build_game_recommendations(
     let mut scored: Vec<(f64, Recommendation)> = details
         .into_iter()
         .filter(|d| d.result.image_url.is_some() && !owned.contains(&d.candidate.id))
+        .filter(|d| discover::in_range(d.released, bounds))
         .filter(|d| discover::keep_despite_series(&owned_collections, &d.collections, d.released, now))
         .map(|d| {
             let score = profile.score(&d.candidate);
@@ -696,11 +702,12 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
         return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0, ignored_count });
     }
 
+    let years = state.with_db(|c| Ok(load_years(c)))?;
     let now = Utc::now().timestamp();
     let sig = discover::signature(&sources);
     let rebuild = match &cache {
         None => true,
-        Some(c) if c.version < DISCOVER_VERSION => true,
+        Some(c) if c.version < DISCOVER_VERSION || c.years != years => true,
         Some(c) => {
             let age = now - c.generated_at;
             age >= DISCOVER_MIN_AGE && (refresh || c.signature != sig || age >= DISCOVER_TTL)
@@ -713,15 +720,19 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
             return err("Recommendations are already being built.");
         }
         let _guard = BusyGuard(&state.discover_busy);
-        {
+        // Rebuilds are spaced out: a rebuild too soon after the last one waits for its turn.
+        let wait = {
             let mut last = state.discover_last_try.lock().unwrap_or_else(|e| e.into_inner());
-            if last.map_or(false, |t| t.elapsed() < DISCOVER_RETRY_GAP) {
-                return err("Please wait a few seconds before trying again.");
-            }
-            *last = Some(std::time::Instant::now());
+            let now = std::time::Instant::now();
+            let slot = last.map_or(now, |t| (t + DISCOVER_RETRY_GAP).max(now));
+            *last = Some(slot);
+            slot - now
+        };
+        if !wait.is_zero() {
+            tokio::time::sleep(wait).await;
         }
-        let items = build_game_recommendations(&state, &settings, &sources, &ignored_ids).await?;
-        let fresh = DiscoverCache { version: DISCOVER_VERSION, signature: sig, generated_at: Utc::now().timestamp(), items };
+        let items = build_game_recommendations(&state, &settings, &sources, &ignored_ids, &years).await?;
+        let fresh = DiscoverCache { version: DISCOVER_VERSION, years: years.clone(), signature: sig, generated_at: Utc::now().timestamp(), items };
         let json = serde_json::to_string(&fresh).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
         state.with_db(|c| db::set_setting(c, DISCOVER_KEY, &json))?;
         cache = Some(fresh);
@@ -744,6 +755,29 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
         refresh_in: (DISCOVER_MIN_AGE - (Utc::now().timestamp() - cache.generated_at)).max(0),
         ignored_count,
     })
+}
+
+fn load_years(c: &rusqlite::Connection) -> YearRange {
+    db::get_setting(c, YEARS_KEY).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+}
+
+#[tauri::command]
+pub fn get_discover_years(state: State<'_, AppState>) -> AppResult<YearRange> {
+    state.with_db(|c| Ok(load_years(c)))
+}
+
+/// Saves the release year range. A reversed range is swapped.
+#[tauri::command]
+pub fn set_discover_years(state: State<'_, AppState>, range: YearRange) -> AppResult<()> {
+    let clamp = |y: Option<i32>| y.map(|y| y.clamp(1950, 2100));
+    let (mut min, mut max) = (clamp(range.min), clamp(range.max));
+    if let (Some(a), Some(b)) = (min, max) {
+        if a > b {
+            std::mem::swap(&mut min, &mut max);
+        }
+    }
+    let json = serde_json::to_string(&YearRange { min, max }).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
+    state.with_db(|c| db::set_setting(c, YEARS_KEY, &json))
 }
 
 #[tauri::command]

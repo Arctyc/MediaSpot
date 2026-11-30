@@ -260,6 +260,13 @@ pub struct Recommendation {
     pub platforms: Vec<String>,
 }
 
+/// Release years to recommend from. Either end may be open.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct YearRange {
+    pub min: Option<i32>,
+    pub max: Option<i32>,
+}
+
 /// A game hidden from recommendations, kept with enough data to list it without the provider.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

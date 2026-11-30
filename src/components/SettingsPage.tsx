@@ -112,7 +112,7 @@ export default function SettingsPage({ onSaved }: Props) {
             <span>Ask for a rating when finishing something</span>
           </label>
           <span className="muted small">
-            Moving a single unrated entry to Completed, Watched or Read asks "Did you like it?". Bulk actions never ask.
+            Display a prompt to rate items when moved to completed.
           </span>
           <div className="setting-field">
             <span className="setting-label">Startup behavior</span>

@@ -3,6 +3,8 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::models::YearRange;
+
 /// A library game that feeds the profile.
 pub struct Source {
     pub id: i64,
@@ -106,6 +108,20 @@ pub fn shortlist(profile: &Profile, pools: Vec<Vec<Candidate>>, owned: &HashSet<
     v.into_iter().take(n).map(|(_, c)| c).collect()
 }
 
+/// Unix second bounds for a year range: from the start of the first year up to the start of the year after the last.
+pub fn year_bounds(range: &YearRange) -> (Option<i64>, Option<i64>) {
+    let start = |y: i32| chrono::NaiveDate::from_ymd_opt(y, 1, 1).and_then(|d| d.and_hms_opt(0, 0, 0)).map(|d| d.and_utc().timestamp());
+    (range.min.and_then(start), range.max.and_then(|y| start(y + 1)))
+}
+
+/// A release date inside the bounds. An unknown date only passes when there are no bounds.
+pub fn in_range(released: Option<i64>, bounds: (Option<i64>, Option<i64>)) -> bool {
+    match released {
+        None => bounds == (None, None),
+        Some(r) => bounds.0.map_or(true, |lo| r >= lo) && bounds.1.map_or(true, |hi| r < hi),
+    }
+}
+
 /// A game counts as new when it releases within this many seconds before now, or later.
 pub const RECENT_SECS: i64 = 365 * 24 * 60 * 60;
 
@@ -195,6 +211,19 @@ mod tests {
         assert!(keep_despite_series(&owned, &[7], Some(now + year), now));
         assert!(keep_despite_series(&owned, &[7], None, now));
         assert!(keep_despite_series(&owned, &[], Some(now - 5 * year), now));
+    }
+
+    #[test]
+    fn year_ranges_bound_release_dates() {
+        let b = year_bounds(&YearRange { min: Some(2020), max: Some(2025) });
+        assert!(in_range(Some(1_577_836_800), b)); // 2020-01-01
+        assert!(in_range(Some(1_767_225_599), b)); // 2025-12-31
+        assert!(!in_range(Some(1_767_225_600), b)); // 2026-01-01
+        assert!(!in_range(Some(1_577_836_799), b));
+        assert!(!in_range(None, b));
+        let open = year_bounds(&YearRange { min: None, max: Some(2000) });
+        assert!(in_range(Some(0), open) && !in_range(Some(978_307_200), open));
+        assert!(in_range(None, year_bounds(&YearRange::default())));
     }
 
     #[test]

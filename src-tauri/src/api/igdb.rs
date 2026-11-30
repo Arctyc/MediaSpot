@@ -461,7 +461,7 @@ pub async fn game_meta(state: &AppState, st: &Settings, ids: &[i64]) -> AppResul
 }
 
 /// Well-reviewed games sharing any of the given tags, in a single request. Empty on failure.
-pub async fn tag_candidates(state: &AppState, st: &Settings, tags: &[i64]) -> Vec<Candidate> {
+pub async fn tag_candidates(state: &AppState, st: &Settings, tags: &[i64], bounds: (Option<i64>, Option<i64>)) -> Vec<Candidate> {
     let genres: Vec<i64> = tags.iter().copied().filter(|t| *t < THEME_TAG).collect();
     let themes: Vec<i64> = tags.iter().copied().filter(|t| *t >= THEME_TAG).map(|t| t - THEME_TAG).collect();
     let mut matches = Vec::new();
@@ -474,7 +474,13 @@ pub async fn tag_candidates(state: &AppState, st: &Settings, tags: &[i64]) -> Ve
     if matches.is_empty() {
         return Vec::new();
     }
-    let common = "version_parent = null & total_rating_count >= 25 & first_release_date != null";
+    let mut common = "version_parent = null & total_rating_count >= 25 & first_release_date != null".to_string();
+    if let Some(lo) = bounds.0 {
+        common.push_str(&format!(" & first_release_date >= {lo}"));
+    }
+    if let Some(hi) = bounds.1 {
+        common.push_str(&format!(" & first_release_date < {hi}"));
+    }
     let attempts = [format!("({}) & {common}", matches.join(" | ")), format!("{} & {common}", matches[0])];
     for filter in attempts {
         let body = format!(
