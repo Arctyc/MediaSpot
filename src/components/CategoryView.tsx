@@ -98,7 +98,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
     });
   };
 
-  // While a card is held, scroll the page near its top and bottom edges and on the mouse wheel.
+  // While a card is held, scroll the page near its top and bottom edges.
   useEffect(() => {
     if (!dragging) return;
     const scroller = document.querySelector<HTMLElement>(".main");
@@ -108,10 +108,6 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
     let y: number | null = null;
     let frame = 0;
     const onOver = (e: DragEvent) => { y = e.clientY; };
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      scroller.scrollTop += e.deltaY;
-    };
     const tick = () => {
       if (y != null) {
         const rect = scroller.getBoundingClientRect();
@@ -125,11 +121,9 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
       frame = requestAnimationFrame(tick);
     };
     document.addEventListener("dragover", onOver, true);
-    window.addEventListener("wheel", onWheel, { passive: false });
     frame = requestAnimationFrame(tick);
     return () => {
       document.removeEventListener("dragover", onOver, true);
-      window.removeEventListener("wheel", onWheel);
       cancelAnimationFrame(frame);
     };
   }, [dragging]);
