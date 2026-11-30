@@ -117,7 +117,7 @@ export interface StackLayout {
 /**
  * Card art layout for a stack of series entries given in series order. A book stack holds the
  * whole series and leads with the entry being read, else the first unread, else the last.
- * A game stack holds one section's entries: Completed leads with the latest, others the earliest.
+ * A game stack holds one section's entries: Played leads with the latest, others the earliest.
  */
 export function stackLayout(items: Item[]): StackLayout {
   let mainIndex: number;

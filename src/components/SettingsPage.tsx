@@ -112,7 +112,7 @@ export default function SettingsPage({ onSaved }: Props) {
             <span>Ask for a rating when finishing something</span>
           </label>
           <span className="muted small">
-            Display a prompt to rate items when moved to completed.
+            Display a prompt to rate unrated completed items.
           </span>
           <div className="setting-field">
             <span className="setting-label">Startup behavior</span>

@@ -202,7 +202,7 @@ export const CATEGORY_META: Record<
   movie: { label: "Movies", noun: "movies", icon: "🎬", provider: "TMDB", sections: [{ key: "active", label: "To-Watch" }, { key: "done", label: "Watched" }], doneDateLabel: "Watched on", subtitleHint: "e.g. 2014 · Christopher Nolan" },
   tv: { label: "TV Shows", noun: "shows", icon: "📺", provider: "TVMaze", sections: [{ key: "active", label: "Watching" }, { key: "done", label: "Completed" }], doneDateLabel: "Completed on", subtitleHint: "e.g. HBO · 2011–2019" },
   book: { label: "Books", noun: "books", icon: "📚", provider: "Hardcover", sections: [{ key: "active", label: "Reading" }, { key: "todo", label: "To-Read" }, { key: "done", label: "Completed" }], doneDateLabel: "Read on", subtitleHint: "Author(s)" },
-  game: { label: "Video Games", noun: "games", icon: "🎮", provider: "IGDB", sections: [{ key: "active", label: "Playing" }, { key: "todo", label: "To-Play" }, { key: "done", label: "Completed" }], doneDateLabel: "Played on", subtitleHint: "e.g. Nintendo · Switch" },
+  game: { label: "Video Games", noun: "games", icon: "🎮", provider: "IGDB", sections: [{ key: "active", label: "Playing" }, { key: "todo", label: "To-Play" }, { key: "done", label: "Played" }], doneDateLabel: "Played on", subtitleHint: "e.g. Nintendo · Switch" },
 };
 
 /** Wording for categories whose items can be grouped into series. */
@@ -226,9 +226,9 @@ const SERIES_TERMS: Partial<Record<Category, SeriesTerms>> = {
   },
   game: {
     unit: "game",
-    sections: [{ key: "todo", label: "To-Play" }, { key: "active", label: "Playing" }, { key: "done", label: "Completed" }],
-    done: "Completed", notDone: "Not completed", progress: "completed", allDone: "All completed",
-    markDone: "Mark as completed", markNotDone: "Mark as not completed",
+    sections: [{ key: "todo", label: "To-Play" }, { key: "active", label: "Playing" }, { key: "done", label: "Played" }],
+    done: "Played", notDone: "Not played", progress: "played", allDone: "All played",
+    markDone: "Mark as played", markNotDone: "Mark as not played",
   },
   movie: {
     unit: "movie",
