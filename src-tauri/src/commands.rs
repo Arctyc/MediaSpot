@@ -50,9 +50,6 @@ async fn refresh_one(state: &AppState, category: &str, id: i64) -> AppResult<Ite
             let added = db::sync_episodes(c, id, eps)?;
             db::auto_tv_section(c, id, added > 0)?;
         }
-        if series::supports(&item.category) {
-            series::auto_assign(c, &item.category, id)?;
-        }
         db::get_item(c, &item.category, id)
     })
 }

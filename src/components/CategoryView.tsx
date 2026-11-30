@@ -163,23 +163,30 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
             <button className={`subtab ${tab === "library" ? "active" : ""}`} onClick={() => setTvTab("library")}>Library</button>
             <button className={`subtab ${tab === "next" ? "active" : ""}`} onClick={() => setTvTab("next")}>Watch Next</button>
             <button className={`subtab ${tab === "upcoming" ? "active" : ""}`} onClick={() => setTvTab("upcoming")}>Upcoming</button>
+            <button className="subtab" disabled title="Coming soon">Discover</button>
             <div className="spacer" />
             <button className="btn small" onClick={refreshAll} disabled={refreshingAll || tvSyncing}>
               {refreshingAll || tvSyncing ? "Refreshing shows…" : "⟳ Refresh all shows"}
             </button>
           </div>
         )}
-        {hasSeries(category) && (
+        {!isTv && (
           <div className="subtabs">
-            <span className="muted small">
-              {category === "game" || category === "movie"
-                ? `Series are detected from ${category === "game" ? "IGDB" : "TMDB"} collections. Use a card's ⋯ menu to group manually.`
-                : "Series are detected from Hardcover data and similar titles. Use a card's ⋯ menu to group manually."}
-            </span>
+            <button className="subtab active">Library</button>
+            <button className="subtab" disabled title="Coming soon">Discover</button>
             <div className="spacer" />
-            <button className="btn small" onClick={autoGroup} disabled={grouping}>
-              {grouping ? "Detecting…" : "⧉ Auto-group series"}
-            </button>
+            {hasSeries(category) && (
+              <button className="btn small" onClick={autoGroup} disabled={grouping}>
+                {grouping ? "Detecting…" : "⧉ Auto-group series"}
+              </button>
+            )}
+          </div>
+        )}
+        {hasSeries(category) && (
+          <div className="muted small subtabs-hint">
+            {category === "game" || category === "movie"
+              ? `Series are detected from ${category === "game" ? "IGDB" : "TMDB"} collections. Use a card's ⋯ menu to group manually.`
+              : "Series are detected from Hardcover data and similar titles. Use a card's ⋯ menu to group manually."}
           </div>
         )}
       </header>

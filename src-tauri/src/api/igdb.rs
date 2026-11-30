@@ -204,14 +204,16 @@ async fn release_and_series(state: &AppState, st: &Settings, id: i64) -> Option<
     None
 }
 
-/// Remakes of a game as [{id, name, year}]. Failures yield an empty list.
+/// Remakes and remasters of a game as [{id, name, year}], remakes first. Failures yield an empty list.
 async fn remakes_of(state: &AppState, st: &Settings, id: i64) -> Vec<Value> {
-    let body = format!("fields remakes.name,remakes.first_release_date; where id = {id}; limit 1;");
+    let body = format!(
+        "fields remakes.name,remakes.first_release_date,remasters.name,remasters.first_release_date; where id = {id}; limit 1;"
+    );
     let Ok(v) = igdb_post(state, st, "games", body).await else { return Vec::new() };
-    v.get(0)
-        .and_then(|g| g["remakes"].as_array().cloned())
-        .unwrap_or_default()
+    let Some(g) = v.get(0) else { return Vec::new() };
+    ["remakes", "remasters"]
         .iter()
+        .flat_map(|key| g[*key].as_array().cloned().unwrap_or_default())
         .filter_map(|r| {
             let rid = r["id"].as_i64()?;
             let name = s(&r["name"])?;
