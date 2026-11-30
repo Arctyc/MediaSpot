@@ -478,7 +478,7 @@ pub async fn tag_candidates(state: &AppState, st: &Settings, tags: &[i64]) -> Ve
     let attempts = [format!("({}) & {common}", matches.join(" | ")), format!("{} & {common}", matches[0])];
     for filter in attempts {
         let body = format!(
-            "fields id,genres,themes,total_rating_count; where {filter}; sort total_rating_count desc; limit 150;"
+            "fields id,genres,themes,total_rating_count; where {filter}; sort total_rating_count desc; limit 300;"
         );
         if let Ok(v) = igdb_post(state, st, "games", body).await {
             return v
@@ -495,11 +495,21 @@ pub async fn tag_candidates(state: &AppState, st: &Settings, tags: &[i64]) -> Ve
     Vec::new()
 }
 
+/// Names of every platform IGDB knows, sorted. One request.
+pub async fn platform_names(state: &AppState, st: &Settings) -> AppResult<Vec<String>> {
+    let v = igdb_post(state, st, "platforms", "fields name; sort name asc; limit 500;".into()).await?;
+    let mut names: Vec<String> = v.as_array().into_iter().flatten().filter_map(|p| s(&p["name"])).collect();
+    names.sort_by_key(|n| n.to_lowercase());
+    names.dedup();
+    Ok(names)
+}
+
 /// A recommendation candidate with everything needed to show it.
 pub struct Detail {
     pub candidate: Candidate,
     pub result: SearchResult,
     pub tag_names: Vec<(i64, String)>,
+    pub platforms: Vec<String>,
     /// IGDB user and critic rating out of 100.
     pub rating: Option<i64>,
 }
@@ -510,7 +520,7 @@ pub async fn candidate_details(state: &AppState, st: &Settings, ids: &[i64]) -> 
         return Ok(Vec::new());
     }
     let body = format!(
-        "fields {SEARCH_FIELDS},genres.name,themes.name,total_rating,total_rating_count; \
+        "fields {SEARCH_FIELDS},genres.name,themes.name,platforms.name,total_rating,total_rating_count; \
          where id = ({}) & version_parent = null; limit {};",
         join_ids(ids),
         ids.len().min(500)
@@ -538,6 +548,7 @@ pub async fn candidate_details(state: &AppState, st: &Settings, ids: &[i64]) -> 
                 },
                 result,
                 tag_names,
+                platforms: g["platforms"].as_array().into_iter().flatten().filter_map(|p| s(&p["name"])).collect(),
                 rating: g["total_rating"].as_f64().map(|r| r.round() as i64),
             })
         })

@@ -386,4 +386,22 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .discover-thumb { width: 72px; height: 108px; cursor: default; }
 .discover-title { font-weight: 700; font-size: 15px; }
 .discover-reason { color: var(--accent); font-size: 13px; }
-.discover-more { display: flex; justify-content: center; padding: 18px 0 8px; }
+.platform-picker { position: relative; }
+.platform-pop {
+  position: absolute; right: 0; top: calc(100% + 6px); z-index: 60; width: 380px; max-width: 92vw;
+  background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 12px;
+  display: flex; flex-direction: column; gap: 10px; box-shadow: 0 8px 28px rgba(0, 0, 0, .4);
+}
+.platform-chips { gap: 6px; }
+.chip-toggle { cursor: pointer; color: var(--muted); }
+.chip-toggle:hover { color: var(--text); }
+.chip-toggle.on { background: var(--accent); border-color: var(--accent); color: #fff; }
+.platform-search { font-size: 13px; }
+.platform-match { text-align: left; background: none; border: none; color: var(--text); padding: 5px 8px; border-radius: 6px; cursor: pointer; }
+.platform-match:hover { background: var(--panel-2); }
+.platform-foot { display: flex; justify-content: space-between; gap: 10px; align-items: flex-start; }
+.discover-banner { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 14px; margin-top: 14px; display: flex; flex-direction: column; gap: 10px; }
+.discover-banner-actions { display: flex; gap: 8px; align-items: center; }
+.ignored-modal { width: min(560px, 92vw); }
+.ignored-list { max-height: 50vh; overflow-y: auto; }
+.card-ignore { align-self: center; margin-top: 2px; font-size: 12px; color: var(--muted); }

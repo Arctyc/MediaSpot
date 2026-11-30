@@ -579,8 +579,12 @@ const DISCOVER_MIN_AGE: i64 = 15 * 60;
 const DISCOVER_TTL: i64 = 24 * 60 * 60;
 /// Minimum wait between failed or repeated generation attempts.
 const DISCOVER_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(30);
-const DISCOVER_KEEP: usize = 100;
-const DISCOVER_SHORTLIST: usize = 120;
+/// The saved pool is larger than what is shown so platform filtering still leaves a full list.
+const DISCOVER_KEEP: usize = 300;
+const DISCOVER_SHORTLIST: usize = 320;
+const PLATFORMS_KEY: &str = "discover_platforms";
+const PLATFORM_LIST_KEY: &str = "igdb_platform_names";
+const PLATFORM_LIST_TTL: i64 = 30 * 24 * 60 * 60;
 
 #[derive(serde::Serialize, serde::Deserialize)]
 struct DiscoverCache {
@@ -601,8 +605,9 @@ async fn build_game_recommendations(
     state: &AppState,
     settings: &Settings,
     sources: &[discover::Source],
+    ignored: &std::collections::HashSet<i64>,
 ) -> AppResult<Vec<Recommendation>> {
-    let owned: std::collections::HashSet<i64> = sources.iter().map(|s| s.id).collect();
+    let owned: std::collections::HashSet<i64> = sources.iter().map(|s| s.id).chain(ignored.iter().copied()).collect();
     let mut ranked: Vec<&discover::Source> = sources.iter().collect();
     ranked.sort_by(|a, b| discover::weight(b.rating).total_cmp(&discover::weight(a.rating)).then(a.id.cmp(&b.id)));
     let ids: Vec<i64> = ranked.iter().take(500).map(|s| s.id).collect();
@@ -647,6 +652,7 @@ async fn build_game_recommendations(
                     genres,
                     rating: d.rating,
                     reason,
+                    platforms: d.platforms,
                 },
             )
         })
@@ -663,7 +669,7 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
     use std::sync::atomic::Ordering;
 
     let settings = state.with_db(db::load_settings)?;
-    let (sources, cache) = state.with_db(|c| {
+    let (sources, cache, ignored) = state.with_db(|c| {
         let sources: Vec<discover::Source> = db::list_items_raw(c, "game", None, false)?
             .into_iter()
             .filter(|i| i.source == "igdb")
@@ -672,17 +678,23 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
             })
             .collect();
         let cache = db::get_setting(c, DISCOVER_KEY)?.and_then(|s| serde_json::from_str::<DiscoverCache>(&s).ok());
-        Ok((sources, cache))
+        let ignored = db::list_ignored(c)?;
+        Ok((sources, cache, ignored))
     })?;
+    let ignored_count = ignored.len() as i64;
+    let ignored_ids: std::collections::HashSet<i64> =
+        ignored.iter().filter(|g| g.source == "igdb").filter_map(|g| g.external_id.parse().ok()).collect();
 
     if sources.is_empty() {
-        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0 });
+        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0, ignored_count });
     }
 
     let now = Utc::now().timestamp();
     let sig = discover::signature(&sources);
     let rebuild = match &cache {
         None => true,
+        // Lists saved before platform data existed are rebuilt once.
+        Some(c) if !c.items.is_empty() && c.items.iter().all(|i| i.platforms.is_empty()) => true,
         Some(c) => {
             let age = now - c.generated_at;
             age >= DISCOVER_MIN_AGE && (refresh || c.signature != sig || age >= DISCOVER_TTL)
@@ -702,7 +714,7 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
             }
             *last = Some(std::time::Instant::now());
         }
-        let items = build_game_recommendations(&state, &settings, &sources).await?;
+        let items = build_game_recommendations(&state, &settings, &sources, &ignored_ids).await?;
         let fresh = DiscoverCache { signature: sig, generated_at: Utc::now().timestamp(), items };
         let json = serde_json::to_string(&fresh).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
         state.with_db(|c| db::set_setting(c, DISCOVER_KEY, &json))?;
@@ -713,7 +725,8 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
     let items = state.with_db(|c| {
         let mut out = Vec::with_capacity(cache.items.len());
         for r in cache.items {
-            if db::find_existing(c, "game", &r.source, &r.external_id)?.is_none() {
+            let hidden = r.source == "igdb" && r.external_id.parse::<i64>().map_or(false, |id| ignored_ids.contains(&id));
+            if !hidden && db::find_existing(c, "game", &r.source, &r.external_id)?.is_none() {
                 out.push(r);
             }
         }
@@ -723,5 +736,64 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
         items,
         generated_at: cache.generated_at,
         refresh_in: (DISCOVER_MIN_AGE - (Utc::now().timestamp() - cache.generated_at)).max(0),
+        ignored_count,
     })
+}
+
+#[tauri::command]
+pub fn ignore_game(state: State<'_, AppState>, game: IgnoredGame) -> AppResult<()> {
+    state.with_db(|c| db::ignore_game(c, &game))
+}
+
+#[tauri::command]
+pub fn unignore_game(state: State<'_, AppState>, source: String, external_id: String) -> AppResult<()> {
+    state.with_db(|c| db::unignore_game(c, &source, &external_id))
+}
+
+#[tauri::command]
+pub fn list_ignored_games(state: State<'_, AppState>) -> AppResult<Vec<IgnoredGame>> {
+    state.with_db(db::list_ignored)
+}
+
+/// The chosen platform names, or null when the question has not been answered yet.
+/// An empty list means all platforms.
+#[tauri::command]
+pub fn get_discover_platforms(state: State<'_, AppState>) -> AppResult<Option<Vec<String>>> {
+    state.with_db(|c| Ok(db::get_setting(c, PLATFORMS_KEY)?.and_then(|s| serde_json::from_str(&s).ok())))
+}
+
+#[tauri::command]
+pub fn set_discover_platforms(state: State<'_, AppState>, platforms: Vec<String>) -> AppResult<()> {
+    let json = serde_json::to_string(&platforms).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
+    state.with_db(|c| db::set_setting(c, PLATFORMS_KEY, &json))
+}
+
+/// All IGDB platform names for the platform search. Fetched once, then kept for 30 days.
+#[tauri::command]
+pub async fn list_platforms(state: State<'_, AppState>) -> AppResult<Vec<String>> {
+    #[derive(serde::Serialize, serde::Deserialize)]
+    struct Saved {
+        fetched_at: i64,
+        names: Vec<String>,
+    }
+    let now = Utc::now().timestamp();
+    let saved = state.with_db(|c| Ok(db::get_setting(c, PLATFORM_LIST_KEY)?.and_then(|s| serde_json::from_str::<Saved>(&s).ok())))?;
+    if let Some(s) = &saved {
+        if now - s.fetched_at < PLATFORM_LIST_TTL && !s.names.is_empty() {
+            return Ok(s.names.clone());
+        }
+    }
+    let settings = state.with_db(db::load_settings)?;
+    match igdb::platform_names(&state, &settings).await {
+        Ok(names) => {
+            let json = serde_json::to_string(&Saved { fetched_at: now, names: names.clone() })
+                .map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
+            state.with_db(|c| db::set_setting(c, PLATFORM_LIST_KEY, &json))?;
+            Ok(names)
+        }
+        Err(e) => match saved {
+            Some(s) => Ok(s.names),
+            None => Err(e),
+        },
+    }
 }

@@ -1,8 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, CATEGORY_META, DiscoverResult, Recommendation, Section } from "../api";
+import { inferPlatforms, matchesPlatforms } from "../platforms";
 import Art from "./Art";
+import IgnoredDialog from "./IgnoredDialog";
+import PlatformPicker, { PlatformChips } from "./PlatformPicker";
 
-const PAGE = 10;
+const SHOWN = 100;
 
 function ago(unix: number): string {
   const mins = Math.max(0, Math.round((Date.now() / 1000 - unix) / 60));
@@ -15,7 +18,11 @@ function ago(unix: number): string {
 export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   const [result, setResult] = useState<DiscoverResult | null>(null);
   const [added, setAdded] = useState<Set<string>>(new Set());
-  const [shown, setShown] = useState(PAGE);
+  const [hidden, setHidden] = useState<Set<string>>(new Set());
+  const [platforms, setPlatforms] = useState<string[] | null>(null);
+  const [platformsKnown, setPlatformsKnown] = useState(false);
+  const [draft, setDraft] = useState<string[]>([]);
+  const [showIgnored, setShowIgnored] = useState(false);
   const [loading, setLoading] = useState(false);
   const [adding, setAdding] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -29,7 +36,6 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
     try {
       const r = await api.discoverGames(refresh);
       setResult(r);
-      if (refresh) setShown(PAGE);
     } catch (e) {
       setError(String(e));
     } finally {
@@ -39,6 +45,38 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   }, []);
 
   useEffect(() => { load(false); }, [load]);
+
+  useEffect(() => {
+    (async () => {
+      try {
+        const saved = await api.getDiscoverPlatforms();
+        setPlatforms(saved);
+        if (saved === null) setDraft(inferPlatforms((await api.listLibrary("game")).items));
+      } catch (e) {
+        setError(String(e));
+      } finally {
+        setPlatformsKnown(true);
+      }
+    })();
+  }, []);
+
+  async function savePlatforms(next: string[]) {
+    setPlatforms(next);
+    try { await api.setDiscoverPlatforms(next); } catch (e) { setError(String(e)); }
+  }
+
+  async function ignore(r: Recommendation) {
+    const key = `${r.source}:${r.externalId}`;
+    setHidden((prev) => new Set(prev).add(key));
+    setResult((prev) => (prev ? { ...prev, ignoredCount: prev.ignoredCount + 1 } : prev));
+    try {
+      await api.ignoreGame({ source: r.source, externalId: r.externalId, title: r.title, imageUrl: r.imageUrl, year: r.year });
+    } catch (e) {
+      setHidden((prev) => { const n = new Set(prev); n.delete(key); return n; });
+      setResult((prev) => (prev ? { ...prev, ignoredCount: prev.ignoredCount - 1 } : prev));
+      setError(String(e));
+    }
+  }
 
   async function add(r: Recommendation, section: Section) {
     const key = `${r.source}:${r.externalId}`;
@@ -55,8 +93,13 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
     }
   }
 
-  const items = (result?.items ?? []).filter((r) => !added.has(`${r.source}:${r.externalId}`));
-  const visible = items.slice(0, shown);
+  const selected = platforms ?? [];
+  const available = (result?.items ?? []).filter((r) => {
+    const key = `${r.source}:${r.externalId}`;
+    return !added.has(key) && !hidden.has(key);
+  });
+  const items = available.filter((r) => matchesPlatforms(r.platforms, selected));
+  const visible = items.slice(0, SHOWN);
   const sections = [...CATEGORY_META.game.sections].sort((a, b) => Number(b.key === "todo") - Number(a.key === "todo"));
   const canRefresh = !loading && !!result && result.refreshIn <= 0;
 
@@ -69,6 +112,12 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
             : "Picked from your library and ratings, which stay on this computer."}
         </span>
         <div className="spacer" />
+        {platformsKnown && platforms !== null && <PlatformPicker selected={platforms} onChange={savePlatforms} />}
+        {result && result.ignoredCount > 0 && (
+          <button className="btn small" onClick={() => setShowIgnored(true)} title="View and restore ignored games">
+            Ignored ({result.ignoredCount})
+          </button>
+        )}
         <button
           className="btn small"
           disabled={!canRefresh}
@@ -78,6 +127,17 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
           ⟳ Refresh picks
         </button>
       </div>
+
+      {platformsKnown && platforms === null && result && result.generatedAt > 0 && (
+        <div className="discover-banner">
+          <div><strong>Which platforms do you play on?</strong> <span className="muted small">Games you can't play there are hidden. Older platforms can be added later from the Platforms menu.</span></div>
+          <PlatformChips selected={draft} onChange={setDraft} />
+          <div className="discover-banner-actions">
+            <button className="btn small primary" onClick={() => savePlatforms(draft)}>Save</button>
+            <button className="btn small" onClick={() => savePlatforms([])}>Show all platforms</button>
+          </div>
+        </div>
+      )}
 
       {error && (
         <div className="error-banner">
@@ -93,7 +153,11 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
         <p className="empty">Add a few games to your library, ideally with ratings, and recommendations will appear here.</p>
       )}
       {result && result.generatedAt > 0 && items.length === 0 && !loading && (
-        <p className="empty">No recommendations left. Try again after the next refresh.</p>
+        <p className="empty">
+          {available.length > 0
+            ? "No picks match your platforms. Add more platforms, or refresh picks later for a wider search."
+            : "No recommendations left. Try again after the next refresh."}
+        </p>
       )}
 
       <div className="ep-feed">
@@ -127,20 +191,18 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
                     {i === 0 && adding === key ? "Adding…" : `+ ${s.label}`}
                   </button>
                 ))}
+                <button className="link card-ignore" title="Never recommend this game again" onClick={() => ignore(r)}>Ignore</button>
               </div>
             </div>
           );
         })}
       </div>
 
-      {visible.length > 0 && (
-        <div className="discover-more">
-          {shown < items.length ? (
-            <button className="btn" onClick={() => setShown((n) => n + PAGE)}>Load more</button>
-          ) : (
-            <span className="muted small">That's everything for now.</span>
-          )}
-        </div>
+      {showIgnored && (
+        <IgnoredDialog
+          onClose={() => setShowIgnored(false)}
+          onUnignored={() => { setHidden(new Set()); load(false); }}
+        />
       )}
     </div>
   );

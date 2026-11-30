@@ -113,6 +113,16 @@ export interface Recommendation {
   /** Provider rating out of 100. */
   rating: number | null;
   reason: string;
+  /** Full platform names, empty when unknown. */
+  platforms: string[];
+}
+
+export interface IgnoredGame {
+  source: string;
+  externalId: string;
+  title: string;
+  imageUrl: string | null;
+  year: string | null;
 }
 
 export interface DiscoverResult {
@@ -121,6 +131,7 @@ export interface DiscoverResult {
   generatedAt: number;
   /** Seconds until the list can be rebuilt. */
   refreshIn: number;
+  ignoredCount: number;
 }
 
 export interface Settings {
@@ -239,6 +250,12 @@ export const api = {
   addFromSearch: (category: Category, source: string, externalId: string, section: Section, seriesId: number | null = null) =>
     invoke<Item>("add_from_search", { category, source, externalId, section, seriesId }),
   discoverGames: (refresh: boolean) => invoke<DiscoverResult>("discover_games", { refresh }),
+  ignoreGame: (game: IgnoredGame) => invoke<void>("ignore_game", { game }),
+  unignoreGame: (source: string, externalId: string) => invoke<void>("unignore_game", { source, externalId }),
+  listIgnoredGames: () => invoke<IgnoredGame[]>("list_ignored_games"),
+  getDiscoverPlatforms: () => invoke<string[] | null>("get_discover_platforms"),
+  setDiscoverPlatforms: (platforms: string[]) => invoke<void>("set_discover_platforms", { platforms }),
+  listPlatforms: () => invoke<string[]>("list_platforms"),
   addManual: (input: ManualInput) => invoke<Item>("add_manual", { input }),
   removeItem: (category: Category, id: number) => invoke<void>("remove_item", { category, id }),
   setSection: (category: Category, id: number, section: Section) =>

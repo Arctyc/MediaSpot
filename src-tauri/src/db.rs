@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Episode, EpisodeData, EpisodeWithShow, EntryKind, EntryRef, Item, ItemData, SeriesDetail, SeriesSummary,
+    Episode, EpisodeData, EpisodeWithShow, EntryKind, EntryRef, IgnoredGame, Item, ItemData, SeriesDetail, SeriesSummary,
     Settings, TvProgress,
 };
 
@@ -168,6 +168,15 @@ fn category_tables_sql() -> String {
 fn schema_sql() -> String {
     format!(
         "CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+         CREATE TABLE IF NOT EXISTS ignored_games (
+             source TEXT NOT NULL,
+             external_id TEXT NOT NULL,
+             title TEXT NOT NULL,
+             image_url TEXT,
+             year TEXT,
+             ignored_at TEXT NOT NULL,
+             PRIMARY KEY (source, external_id)
+         );
          {}{}{}",
         category_tables_sql(),
         episodes_table_sql("episodes"),
@@ -455,6 +464,34 @@ pub fn load_settings(conn: &Connection) -> AppResult<Settings> {
             v => v.to_string(),
         },
     })
+}
+
+pub fn ignore_game(conn: &Connection, g: &IgnoredGame) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO ignored_games (source, external_id, title, image_url, year, ignored_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+         ON CONFLICT(source, external_id) DO NOTHING",
+        params![g.source, g.external_id, g.title, g.image_url, g.year, now_str()],
+    )?;
+    Ok(())
+}
+
+pub fn unignore_game(conn: &Connection, source: &str, external_id: &str) -> AppResult<()> {
+    conn.execute("DELETE FROM ignored_games WHERE source = ?1 AND external_id = ?2", params![source, external_id])?;
+    Ok(())
+}
+
+/// Ignored games, most recently ignored first.
+pub fn list_ignored(conn: &Connection) -> AppResult<Vec<IgnoredGame>> {
+    let mut stmt = conn.prepare(
+        "SELECT source, external_id, title, image_url, year FROM ignored_games ORDER BY ignored_at DESC, rowid DESC",
+    )?;
+    let rows = stmt
+        .query_map([], |r| {
+            Ok(IgnoredGame { source: r.get(0)?, external_id: r.get(1)?, title: r.get(2)?, image_url: r.get(3)?, year: r.get(4)? })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows)
 }
 
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {

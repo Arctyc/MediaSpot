@@ -252,6 +252,20 @@ pub struct Recommendation {
     /// Provider rating out of 100.
     pub rating: Option<i64>,
     pub reason: String,
+    /// Full platform names. Missing in lists saved by older versions.
+    #[serde(default)]
+    pub platforms: Vec<String>,
+}
+
+/// A game hidden from recommendations, kept with enough data to list it without the provider.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IgnoredGame {
+    pub source: String,
+    pub external_id: String,
+    pub title: String,
+    pub image_url: Option<String>,
+    pub year: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -262,4 +276,5 @@ pub struct DiscoverResult {
     pub generated_at: i64,
     /// Seconds until the list can be rebuilt.
     pub refresh_in: i64,
+    pub ignored_count: i64,
 }
