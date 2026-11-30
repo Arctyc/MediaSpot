@@ -166,7 +166,7 @@ export default function SettingsPage({ onSaved }: Props) {
           <p className="small">MediaSpot v{info.version}</p>
           <p className="small muted">Database: <code>{info.dbPath}</code></p>
           <p className="small muted">
-            Data provided by TMDB, TVMaze, Hardcover, and IGDB.
+            Data provided by TMDB, TVMaze, Hardcover, and IGDB with no affiliation.
           </p>
         </div>
       )}
