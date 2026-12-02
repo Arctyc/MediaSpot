@@ -181,6 +181,21 @@ export interface ManualInput {
 export interface RefreshSummary { refreshed: number; failed: number; errors: string[]; }
 export interface AppInfo { dbPath: string; version: string; }
 
+/** One before/after value. Dates are ISO `YYYY-MM-DD`. */
+export interface ChangeLine { label: string; from: string | null; to: string | null; }
+export interface Change { kind: string; summary: string; lines: ChangeLine[]; }
+/** Everything detected for one entry in one refresh. */
+export interface HistoryEntry {
+  id: number;
+  category: Category;
+  itemId: number;
+  title: string;
+  imageUrl: string | null;
+  summary: string;
+  changes: Change[];
+  createdAt: string;
+}
+
 export const CATEGORIES: Category[] = ["movie", "tv", "book", "game"];
 
 export interface SectionDef { key: Section; label: string; }
@@ -313,4 +328,11 @@ export const api = {
   watchNext: () => invoke<EpisodeWithShow[]>("watch_next"),
   upcoming: () => invoke<EpisodeWithShow[]>("upcoming"),
   refreshAllTv: (staleHours: number | null) => invoke<RefreshSummary>("refresh_all_tv", { staleHours }),
+
+  // history
+  listHistory: () => invoke<HistoryEntry[]>("list_history"),
+  getHistoryEntry: (id: number) => invoke<HistoryEntry>("get_history_entry", { id }),
+  clearHistory: () => invoke<void>("clear_history"),
 };
+
+export const HISTORY_ADDED_EVENT = "history-added";

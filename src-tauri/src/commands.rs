@@ -1,10 +1,11 @@
-use chrono::{DateTime, Duration as ChronoDuration, Utc};
-use tauri::State;
+use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
+use tauri::{AppHandle, Emitter, State};
 
 use crate::api::{self, hardcover, igdb, tmdb, tvmaze};
 use crate::db;
 use crate::discover;
 use crate::error::{err, AppResult};
+use crate::history::{self, HistoryEntry};
 use crate::models::*;
 use crate::series;
 use crate::AppState;
@@ -39,20 +40,33 @@ async fn fetch_details(state: &AppState, category: &str, source: &str, external_
     }
 }
 
-async fn refresh_one(state: &AppState, category: &str, id: i64) -> AppResult<Item> {
+/// Refreshes one item, records any detected changes and announces them to the UI.
+async fn refresh_one(app: &AppHandle, state: &AppState, category: &str, id: i64) -> AppResult<Item> {
     let item = state.with_db(|c| db::get_item(c, category, id))?;
     let Some(ext) = item.external_id.clone().filter(|_| item.source != "manual") else {
         return err("Manually created items have no online source to refresh from.");
     };
     let data = fetch_details(state, &item.category, &item.source, &ext).await?;
-    state.with_db(|c| {
+    let has_status = db::category_def(&item.category)?.has_status;
+    let (updated, entry) = state.with_db(|c| {
+        let before_eps = if data.episodes.is_some() { history::stored_episodes(c, id)? } else { Vec::new() };
+        let changes = history::diff(&item, has_status, &before_eps, &data, Local::now().date_naive());
         db::update_item_data(c, &item.category, id, &data)?;
         if let Some(eps) = &data.episodes {
             let added = db::sync_episodes(c, id, eps)?;
             db::auto_tv_section(c, id, added > 0)?;
         }
-        db::get_item(c, &item.category, id)
-    })
+        let entry = if changes.is_empty() {
+            None
+        } else {
+            Some(history::record(c, &item.category, id, &data.title, data.image_url.as_deref(), &changes)?)
+        };
+        Ok((db::get_item(c, &item.category, id)?, entry))
+    })?;
+    if let Some(e) = entry {
+        let _ = app.emit("history-added", &e);
+    }
+    Ok(updated)
 }
 
 /// After inserting an item: attach to the requested series, or auto-detect one.
@@ -293,8 +307,23 @@ pub fn set_rating(state: State<'_, AppState>, category: String, id: i64, rating:
 }
 
 #[tauri::command]
-pub async fn refresh_item(state: State<'_, AppState>, category: String, id: i64) -> AppResult<Item> {
-    refresh_one(&state, &category, id).await
+pub async fn refresh_item(app: AppHandle, state: State<'_, AppState>, category: String, id: i64) -> AppResult<Item> {
+    refresh_one(&app, &state, &category, id).await
+}
+
+#[tauri::command]
+pub fn list_history(state: State<'_, AppState>) -> AppResult<Vec<HistoryEntry>> {
+    state.with_db(|c| history::list(c, 300))
+}
+
+#[tauri::command]
+pub fn get_history_entry(state: State<'_, AppState>, id: i64) -> AppResult<HistoryEntry> {
+    state.with_db(|c| history::get(c, id))
+}
+
+#[tauri::command]
+pub fn clear_history(state: State<'_, AppState>) -> AppResult<()> {
+    state.with_db(history::clear)
 }
 
 // ---------------------------------------------------------------- series
@@ -463,12 +492,17 @@ pub fn set_series_read(state: State<'_, AppState>, category: String, series_id: 
 
 /// Refreshes every online entry of a series from its provider.
 #[tauri::command]
-pub async fn refresh_series(state: State<'_, AppState>, category: String, series_id: i64) -> AppResult<RefreshSummary> {
+pub async fn refresh_series(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    category: String,
+    series_id: i64,
+) -> AppResult<RefreshSummary> {
     check_series_category(&category)?;
     let items = state.with_db(|c| db::series_books(c, &category, series_id))?;
     let mut summary = RefreshSummary { refreshed: 0, failed: 0, errors: Vec::new() };
     for item in items.iter().filter(|i| i.source != "manual" && i.external_id.is_some()) {
-        match refresh_one(&state, &category, item.id).await {
+        match refresh_one(&app, &state, &category, item.id).await {
             Ok(_) => summary.refreshed += 1,
             Err(e) => {
                 summary.failed += 1;
@@ -548,7 +582,7 @@ pub fn upcoming(state: State<'_, AppState>) -> AppResult<Vec<EpisodeWithShow>> {
 }
 
 #[tauri::command]
-pub async fn refresh_all_tv(state: State<'_, AppState>, stale_hours: Option<i64>) -> AppResult<RefreshSummary> {
+pub async fn refresh_all_tv(app: AppHandle, state: State<'_, AppState>, stale_hours: Option<i64>) -> AppResult<RefreshSummary> {
     let items = state.with_db(|c| db::list_items_raw(c, "tv", Some("active"), false))?;
     let cutoff = stale_hours.map(|h| Utc::now() - ChronoDuration::hours(h));
     let mut summary = RefreshSummary { refreshed: 0, failed: 0, errors: vec![] };
@@ -560,7 +594,7 @@ pub async fn refresh_all_tv(state: State<'_, AppState>, stale_hours: Option<i64>
                 }
             }
         }
-        match refresh_one(&state, "tv", it.id).await {
+        match refresh_one(&app, &state, "tv", it.id).await {
             Ok(_) => summary.refreshed += 1,
             Err(e) => {
                 summary.failed += 1;

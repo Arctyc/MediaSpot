@@ -177,10 +177,11 @@ fn schema_sql() -> String {
              ignored_at TEXT NOT NULL,
              PRIMARY KEY (source, external_id)
          );
-         {}{}{}",
+         {}{}{}{}",
         category_tables_sql(),
         episodes_table_sql("episodes"),
-        EPISODES_INDEX
+        EPISODES_INDEX,
+        crate::history::TABLE_SQL
     )
 }
 
@@ -969,6 +970,7 @@ pub fn set_rating(conn: &Connection, category: &str, id: i64, rating: i64) -> Ap
 pub fn delete_item(conn: &Connection, category: &str, id: i64) -> AppResult<()> {
     let def = category_def(category)?;
     conn.execute(&format!("DELETE FROM {} WHERE id = ?1", def.table), [id])?;
+    crate::history::purge_item(conn, category, id)?;
     if def.series_table.is_some() {
         cleanup_empty_series(conn, category)?;
     }
@@ -1053,6 +1055,7 @@ pub fn set_item_series(conn: &Connection, category: &str, item_id: i64, series_i
 pub fn delete_series(conn: &Connection, category: &str, id: i64, delete_items: bool) -> AppResult<()> {
     let (def, table) = series_def(category)?;
     if delete_items {
+        crate::history::purge_series_items(conn, category, def.table, id)?;
         conn.execute(&format!("DELETE FROM {} WHERE series_id = ?1", def.table), [id])?;
     } else {
         conn.execute(&format!("UPDATE {} SET series_id = NULL WHERE series_id = ?1", def.table), [id])?;
@@ -1234,36 +1237,36 @@ pub fn compute_progress(eps: &[Episode], status: Option<&str>) -> TvProgress {
 
 pub fn sync_episodes(conn: &Connection, item_id: i64, eps: &[EpisodeData]) -> AppResult<usize> {
     let tx = conn.unchecked_transaction()?;
-    let existing: HashSet<String> = {
-        let mut stmt =
-            tx.prepare("SELECT external_id FROM episodes WHERE item_id = ?1 AND external_id IS NOT NULL")?;
-        let rows = stmt
-            .query_map([item_id], |r| r.get::<_, String>(0))?
-            .collect::<Result<HashSet<_>, _>>()?;
-        rows
-    };
+    let existing = crate::history::stored_episodes(&tx, item_id)?;
+    let matches = crate::history::match_episodes(&existing, eps);
     let mut added = 0;
-    for e in eps {
-        if existing.contains(&e.external_id) {
-            tx.execute(
-                "UPDATE episodes SET season = ?1, number = ?2, name = ?3, airdate = ?4, airstamp = ?5,
-                        runtime = ?6, summary = ?7, image_url = ?8
-                 WHERE item_id = ?9 AND external_id = ?10",
-                params![e.season, e.number, e.name, e.airdate, e.airstamp, e.runtime, e.summary, e.image_url, item_id, e.external_id],
-            )?;
-        } else {
-            tx.execute(
-                "INSERT INTO episodes (item_id, external_id, season, number, name, airdate, airstamp, runtime, summary, image_url)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
-                params![item_id, e.external_id, e.season, e.number, e.name, e.airdate, e.airstamp, e.runtime, e.summary, e.image_url],
-            )?;
-            added += 1;
+    for (e, m) in eps.iter().zip(&matches) {
+        match m {
+            Some(j) => {
+                tx.execute(
+                    "UPDATE episodes SET external_id = ?1, season = ?2, number = ?3, name = ?4, airdate = ?5,
+                            airstamp = ?6, runtime = ?7, summary = ?8, image_url = ?9
+                     WHERE item_id = ?10 AND external_id = ?11",
+                    params![
+                        e.external_id, e.season, e.number, e.name, e.airdate, e.airstamp, e.runtime, e.summary,
+                        e.image_url, item_id, existing[*j].external_id
+                    ],
+                )?;
+            }
+            None => {
+                tx.execute(
+                    "INSERT INTO episodes (item_id, external_id, season, number, name, airdate, airstamp, runtime, summary, image_url)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![item_id, e.external_id, e.season, e.number, e.name, e.airdate, e.airstamp, e.runtime, e.summary, e.image_url],
+                )?;
+                added += 1;
+            }
         }
     }
     if !eps.is_empty() {
-        let incoming: HashSet<&str> = eps.iter().map(|e| e.external_id.as_str()).collect();
-        for old in existing.iter().filter(|x| !incoming.contains(x.as_str())) {
-            tx.execute("DELETE FROM episodes WHERE item_id = ?1 AND external_id = ?2", params![item_id, old])?;
+        let kept: HashSet<usize> = matches.iter().flatten().copied().collect();
+        for old in existing.iter().enumerate().filter(|(j, _)| !kept.contains(j)).map(|(_, e)| e) {
+            tx.execute("DELETE FROM episodes WHERE item_id = ?1 AND external_id = ?2", params![item_id, old.external_id])?;
         }
     }
     tx.commit()?;

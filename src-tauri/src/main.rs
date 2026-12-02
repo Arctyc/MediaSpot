@@ -5,6 +5,7 @@ mod commands;
 mod db;
 mod discover;
 mod error;
+mod history;
 mod models;
 mod series;
 
@@ -111,6 +112,9 @@ fn main() {
             commands::startup_category,
             commands::set_last_category,
             commands::preview_details,
+            commands::list_history,
+            commands::get_history_entry,
+            commands::clear_history,
         ])
         .run(tauri::generate_context!())
         .expect("error while running MediaSpot");
