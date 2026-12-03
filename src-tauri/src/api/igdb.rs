@@ -527,6 +527,7 @@ pub struct Detail {
     pub result: SearchResult,
     pub tag_names: Vec<(i64, String)>,
     pub platforms: Vec<String>,
+    pub developer: Option<String>,
     /// IGDB collection (series) ids.
     pub collections: Vec<i64>,
     /// First release as unix seconds.
@@ -570,6 +571,7 @@ pub async fn candidate_details(state: &AppState, st: &Settings, ids: &[i64]) -> 
                 result,
                 tag_names,
                 platforms: g["platforms"].as_array().into_iter().flatten().filter_map(|p| s(&p["name"])).collect(),
+                developer: companies(g, "developer").into_iter().next(),
                 collections: id_list(&g["collections"]),
                 released: g["first_release_date"].as_i64(),
                 rating: g["total_rating"].as_f64().map(|r| r.round() as i64),

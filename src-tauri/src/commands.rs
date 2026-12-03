@@ -312,6 +312,23 @@ pub async fn refresh_item(app: AppHandle, state: State<'_, AppState>, category: 
 }
 
 #[tauri::command]
+pub fn get_stats(state: State<'_, AppState>) -> AppResult<crate::stats::Stats> {
+    state.with_db(|c| {
+        let mut items = Vec::new();
+        let mut episodes = std::collections::HashMap::new();
+        for category in ["movie", "tv", "book", "game"] {
+            for item in db::list_items(c, category, false)? {
+                if category == "tv" {
+                    episodes.insert(item.id, db::list_episodes_for(c, item.id, item.source == "manual")?);
+                }
+                items.push(item);
+            }
+        }
+        Ok(crate::stats::compute(&items, &episodes, Local::now().date_naive()))
+    })
+}
+
+#[tauri::command]
 pub fn list_history(state: State<'_, AppState>) -> AppResult<Vec<HistoryEntry>> {
     state.with_db(|c| history::list(c, 300))
 }
@@ -710,7 +727,7 @@ async fn build_game_recommendations(
                     source: r.source,
                     external_id: r.external_id,
                     title: r.title,
-                    subtitle: r.subtitle,
+                    developer: d.developer,
                     summary: r.summary,
                     image_url: r.image_url,
                     year: r.year,

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, Category, CATEGORY_META, EntryRef, hasSeries, Item, LibraryData, Section, SeriesSummary, seriesTerms } from "../api";
+import { useTabScroll } from "../useTabScroll";
 import { bySeriesOrder, stackLayout } from "../utils";
 import type { TvTab } from "../App";
 import SearchBar from "./SearchBar";
@@ -26,9 +27,12 @@ interface Props {
   tvTab: TvTab;
   setTvTab: (t: TvTab) => void;
   tvSyncing: boolean;
+  onOpenPreview: (source: string, externalId: string) => void;
+  /** Discovery picks added from outside the discovery list. */
+  addedKeys: Set<string>;
 }
 
-export default function CategoryView({ category, reloadKey, onReload, onOpenItem, onOpenSeries, onOpenRemake, tvTab, setTvTab, tvSyncing }: Props) {
+export default function CategoryView({ category, reloadKey, onReload, onOpenItem, onOpenSeries, onOpenRemake, tvTab, setTvTab, tvSyncing, onOpenPreview, addedKeys }: Props) {
   const meta = CATEGORY_META[category];
   const [data, setData] = useState<LibraryData | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -61,6 +65,17 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   const [libTab, setLibTab] = useState<"library" | "discover">("library");
   const discoverEnabled = category === "game";
   const tab: TvTab | "discover" = isTv ? tvTab : libTab;
+  const rootRef = useRef<HTMLDivElement>(null);
+  const rememberScroll = useTabScroll(rootRef, tab);
+  const [visited, setVisited] = useState<Set<string>>(() => new Set([tab]));
+  const selectTab = (next: TvTab | "discover") => {
+    if (next === tab) return;
+    rememberScroll(tab);
+    setVisited((v) => new Set(v).add(next));
+    if (isTv) setTvTab(next as TvTab);
+    else setLibTab(next as "library" | "discover");
+  };
+  const panel = (key: string) => (tab === key ? undefined : { display: "none" });
 
   async function refreshAll() {
     setRefreshingAll(true);
@@ -101,7 +116,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   // While a card is held, scroll the page near its top and bottom edges.
   useEffect(() => {
     if (!dragging) return;
-    const scroller = document.querySelector<HTMLElement>(".main");
+    const scroller = document.querySelector<HTMLElement>(".slot.active");
     if (!scroller) return;
     const ZONE = 110;
     const MAX = 26;
@@ -206,15 +221,15 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
   });
 
   return (
-    <div className="view">
+    <div className="view" ref={rootRef}>
       <header className="view-header">
         <h1>{meta.icon} {meta.label}</h1>
         <SearchBar category={category} onAdded={onReload} />
         {isTv && (
           <div className="subtabs">
-            <button className={`subtab ${tab === "library" ? "active" : ""}`} onClick={() => setTvTab("library")}>Library</button>
-            <button className={`subtab ${tab === "next" ? "active" : ""}`} onClick={() => setTvTab("next")}>Watch Next</button>
-            <button className={`subtab ${tab === "upcoming" ? "active" : ""}`} onClick={() => setTvTab("upcoming")}>Upcoming</button>
+            <button className={`subtab ${tab === "library" ? "active" : ""}`} onClick={() => selectTab("library")}>Library</button>
+            <button className={`subtab ${tab === "next" ? "active" : ""}`} onClick={() => selectTab("next")}>Watch Next</button>
+            <button className={`subtab ${tab === "upcoming" ? "active" : ""}`} onClick={() => selectTab("upcoming")}>Upcoming</button>
             <button className="subtab" disabled title="Coming soon">Discover</button>
             <div className="spacer" />
             <button className="btn small" onClick={refreshAll} disabled={refreshingAll || tvSyncing}>
@@ -224,12 +239,12 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
         )}
         {!isTv && (
           <div className="subtabs">
-            <button className={`subtab ${tab === "library" ? "active" : ""}`} onClick={() => setLibTab("library")}>Library</button>
+            <button className={`subtab ${tab === "library" ? "active" : ""}`} onClick={() => selectTab("library")}>Library</button>
             <button
               className={`subtab ${tab === "discover" ? "active" : ""}`}
               disabled={!discoverEnabled}
               title={discoverEnabled ? undefined : "Coming soon"}
-              onClick={() => setLibTab("discover")}
+              onClick={() => selectTab("discover")}
             >Discover</button>
             <div className="spacer" />
             {hasSeries(category) && tab === "library" && (
@@ -255,8 +270,8 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
         </div>
       )}
 
-      {tab === "library" && data && (
-        <>
+      {data && (
+        <div style={panel("library")}>
           {meta.sections.map(({ key: sec, label }, secIndex) => {
             const entries = entriesOf(sec);
             const zone = dragging && overSection === sec && overKey === null;
@@ -330,11 +345,23 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
               </section>
             );
           })}
-        </>
+        </div>
       )}
-      {tab === "discover" && <DiscoverView onAdded={onReload} />}
-      {tab === "next" && <WatchNext onOpen={onOpenItem} reloadKey={reloadKey} onChanged={onReload} />}
-      {tab === "upcoming" && <Upcoming onOpen={onOpenItem} reloadKey={reloadKey} />}
+      {visited.has("discover") && (
+        <div style={panel("discover")}>
+          <DiscoverView onAdded={onReload} onOpen={onOpenPreview} addedKeys={addedKeys} />
+        </div>
+      )}
+      {visited.has("next") && (
+        <div style={panel("next")}>
+          <WatchNext onOpen={onOpenItem} reloadKey={reloadKey} onChanged={onReload} />
+        </div>
+      )}
+      {visited.has("upcoming") && (
+        <div style={panel("upcoming")}>
+          <Upcoming onOpen={onOpenItem} reloadKey={reloadKey} />
+        </div>
+      )}
 
       {pickerItem && (
         <SeriesPickerDialog

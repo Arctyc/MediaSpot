@@ -247,7 +247,9 @@ pub struct Recommendation {
     pub source: String,
     pub external_id: String,
     pub title: String,
-    pub subtitle: Option<String>,
+    /// Lead developer. Missing in lists saved by older versions.
+    #[serde(default)]
+    pub developer: Option<String>,
     pub summary: Option<String>,
     pub image_url: Option<String>,
     pub year: Option<String>,

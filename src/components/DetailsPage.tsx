@@ -26,11 +26,13 @@ function tvStatusLine(item: Item): string | null {
 interface Props {
   id: number;
   category: Category;
+  /** Changes when the library may have changed. */
+  reloadKey: number;
   onBack: () => void;
   onOpenSeries: (seriesId: number) => void;
 }
 
-export default function DetailsPage({ id, category, onBack, onOpenSeries }: Props) {
+export default function DetailsPage({ id, category, reloadKey, onBack, onOpenSeries }: Props) {
   const [item, setItem] = useState<Item | null>(null);
   const [episodes, setEpisodes] = useState<Episode[]>([]);
   const [busy, setBusy] = useState(false);
@@ -53,7 +55,7 @@ export default function DetailsPage({ id, category, onBack, onOpenSeries }: Prop
     }
   }, [id, category, loadEpisodes]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, reloadKey]);
 
   useEffect(() => {
     if (!notice) return;

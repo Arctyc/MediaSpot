@@ -105,7 +105,7 @@ export interface Recommendation {
   source: string;
   externalId: string;
   title: string;
-  subtitle: string | null;
+  developer: string | null;
   summary: string | null;
   imageUrl: string | null;
   year: string | null;
@@ -191,6 +191,13 @@ export interface AppInfo { dbPath: string; version: string; }
 
 /** One before/after value. Dates are ISO `YYYY-MM-DD`. */
 export interface ChangeLine { label: string; from: string | null; to: string | null; }
+export interface Stat { label: string; value: string; detail: string | null; }
+export interface StatGroup { title: string; stats: Stat[]; }
+export interface StatChart { title: string; columns: boolean; bars: { label: string; value: number }[]; }
+/** Statistics for one category, or for everything when the category is "all". */
+export interface CategoryStats { category: "all" | Category; total: number; groups: StatGroup[]; charts: StatChart[]; }
+export interface LibraryStats { categories: CategoryStats[]; }
+
 export interface Change { kind: string; summary: string; lines: ChangeLine[]; }
 /** Everything detected for one entry in one refresh. */
 export interface HistoryEntry {
@@ -340,6 +347,7 @@ export const api = {
   refreshAllTv: (staleHours: number | null) => invoke<RefreshSummary>("refresh_all_tv", { staleHours }),
 
   // history
+  getStats: () => invoke<LibraryStats>("get_stats"),
   listHistory: () => invoke<HistoryEntry[]>("list_history"),
   getHistoryEntry: (id: number) => invoke<HistoryEntry>("get_history_entry", { id }),
   clearHistory: () => invoke<void>("clear_history"),

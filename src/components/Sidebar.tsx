@@ -14,6 +14,10 @@ export default function Sidebar({ page, onNavigate }: { page: Page; onNavigate: 
         </button>
       ))}
       <div className="spacer" />
+      <button className={`nav-item ${page === "stats" ? "active" : ""}`} onClick={() => onNavigate("stats")}>
+        <span className="nav-icon">📊</span>
+        Stats
+      </button>
       <button className={`nav-item ${page === "history" ? "active" : ""}`} onClick={() => onNavigate("history")}>
         <span className="nav-icon">🕘</span>
         History

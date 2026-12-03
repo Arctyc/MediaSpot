@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, CATEGORY_META, DiscoverResult, Recommendation, Section, YearRange } from "../api";
 import { useSeenTracker } from "../useSeenTracker";
-import { inferPlatforms, matchesPlatforms } from "../platforms";
+import { arrangePlatforms, inferPlatforms, matchesPlatforms } from "../platforms";
 import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
 import IgnoredDialog from "./IgnoredDialog";
@@ -10,7 +10,23 @@ import PlatformPicker, { PlatformChips } from "./PlatformPicker";
 
 const SHOWN = 100;
 
-export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
+function Subtitle({ developer, selected, platforms }: { developer: string | null; selected: string[]; platforms: string[] }) {
+  const tags = arrangePlatforms(platforms, selected);
+  return (
+    <div className="muted small">
+      {developer}
+      {developer && tags.length > 0 && ", "}
+      {tags.map((t, i) => (
+        <span key={t.text}>
+          {i > 0 && ", "}
+          {t.selected ? <span className="platform-selected">{t.text}</span> : t.text}
+        </span>
+      ))}
+    </div>
+  );
+}
+
+export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: () => void; onOpen: (source: string, externalId: string) => void; addedKeys: Set<string> }) {
   const [result, setResult] = useState<DiscoverResult | null>(null);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const [hidden, setHidden] = useState<Set<string>>(new Set());
@@ -115,7 +131,7 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   const selected = platforms ?? [];
   const available = (result?.items ?? []).filter((r) => {
     const key = `${r.source}:${r.externalId}`;
-    return !added.has(key) && !hidden.has(key);
+    return !added.has(key) && !addedKeys.has(key) && !hidden.has(key);
   });
   const items = available.filter((r) => matchesPlatforms(r.platforms, selected));
   const visible = items.slice(0, SHOWN);
@@ -217,13 +233,21 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
         {visible.map((r) => {
           const key = `${r.source}:${r.externalId}`;
           return (
-            <div className="ep-card discover-card" key={key} data-seen-key={key}>
+            <div
+              className="ep-card discover-card clickable"
+              key={key}
+              data-seen-key={key}
+              role="button"
+              tabIndex={0}
+              onClick={() => onOpen(r.source, r.externalId)}
+              onKeyDown={(e) => { if (e.key === "Enter" && e.target === e.currentTarget) onOpen(r.source, r.externalId); }}
+            >
               <div className="ep-thumb discover-thumb"><Art src={r.imageUrl} title={r.title} /></div>
               <div className="ep-info">
                 <div className="discover-title">
                   {r.title} {r.year && <span className="muted">({r.year})</span>}
                 </div>
-                {r.subtitle && <div className="muted small">{r.subtitle}</div>}
+                {(r.developer || r.platforms.length > 0) && <Subtitle developer={r.developer} selected={selected} platforms={r.platforms} />}
                 <div className="discover-reason">{r.reason}</div>
                 {r.summary && <div className="result-summary">{r.summary}</div>}
                 {(r.genres.length > 0 || r.rating != null) && (
@@ -239,12 +263,12 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
                     key={s.key}
                     className={`btn small${i === 0 ? " primary" : ""}`}
                     disabled={adding !== null}
-                    onClick={() => add(r, s.key)}
+                    onClick={(e) => { e.stopPropagation(); add(r, s.key); }}
                   >
                     {i === 0 && adding === key ? "Adding…" : `+ ${s.label}`}
                   </button>
                 ))}
-                <button className="link card-ignore" title="Never recommend this game again" onClick={() => ignore(r)}>Ignore</button>
+                <button className="link card-ignore" title="Never recommend this game again" onClick={(e) => { e.stopPropagation(); ignore(r); }}>Ignore</button>
               </div>
             </div>
           );

@@ -8,6 +8,7 @@ mod error;
 mod history;
 mod models;
 mod series;
+mod stats;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
@@ -114,6 +115,7 @@ fn main() {
             commands::startup_category,
             commands::set_last_category,
             commands::preview_details,
+            commands::get_stats,
             commands::list_history,
             commands::get_history_entry,
             commands::clear_history,

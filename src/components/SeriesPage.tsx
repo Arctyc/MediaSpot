@@ -7,12 +7,14 @@ import { AddExistingBooksDialog, TextPromptDialog } from "./SeriesDialogs";
 interface Props {
   id: number;
   category: Category;
+  /** Changes when the library may have changed. */
+  reloadKey: number;
   onBack: () => void;
   onOpenBook: (id: number) => void;
   onOpenRemake: (parent: Item, remake: { id: string }) => void;
 }
 
-export default function SeriesPage({ id, category, onBack, onOpenBook, onOpenRemake }: Props) {
+export default function SeriesPage({ id, category, reloadKey, onBack, onOpenBook, onOpenRemake }: Props) {
   const terms = seriesTerms(category);
   const meta = CATEGORY_META[category];
   const [data, setData] = useState<SeriesDetail | null>(null);
@@ -34,7 +36,7 @@ export default function SeriesPage({ id, category, onBack, onOpenBook, onOpenRem
     }
   }, [id, category]);
 
-  useEffect(() => { load(); }, [load]);
+  useEffect(() => { load(); }, [load, reloadKey]);
 
   async function run(fn: () => Promise<unknown>) {
     setBusy(true);
