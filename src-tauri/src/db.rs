@@ -8,7 +8,7 @@ use serde_json::Value;
 
 use crate::error::{AppError, AppResult};
 use crate::models::{
-    Episode, EpisodeData, EpisodeWithShow, EntryKind, EntryRef, IgnoredGame, Item, ItemData, SeriesDetail, SeriesSummary,
+    Episode, EpisodeData, EpisodeWithShow, EntryKind, EntryRef, IgnoredGame, Item, ItemData, SeenGame, SeriesDetail, SeriesSummary,
     Settings, TvProgress,
 };
 
@@ -175,6 +175,15 @@ fn schema_sql() -> String {
              image_url TEXT,
              year TEXT,
              ignored_at TEXT NOT NULL,
+             PRIMARY KEY (source, external_id)
+         );
+         CREATE TABLE IF NOT EXISTS discover_seen (
+             source TEXT NOT NULL,
+             external_id TEXT NOT NULL,
+             title TEXT NOT NULL,
+             times_seen INTEGER NOT NULL,
+             last_seen_at INTEGER NOT NULL,
+             last_generation INTEGER NOT NULL,
              PRIMARY KEY (source, external_id)
          );
          {}{}{}{}",
@@ -494,6 +503,43 @@ pub fn list_ignored(conn: &Connection) -> AppResult<Vec<IgnoredGame>> {
         })?
         .collect::<Result<Vec<_>, _>>()?;
     Ok(rows)
+}
+
+/// Records games shown in the list generated at `generation`. The showing count rises once per list.
+pub fn mark_seen(conn: &Connection, generation: i64, games: &[SeenGame], now: i64) -> AppResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    for g in games {
+        tx.execute(
+            "INSERT INTO discover_seen (source, external_id, title, times_seen, last_seen_at, last_generation)
+             VALUES (?1, ?2, ?3, 1, ?4, ?5)
+             ON CONFLICT(source, external_id) DO UPDATE SET
+                 title = excluded.title,
+                 times_seen = times_seen + CASE WHEN last_generation = excluded.last_generation THEN 0 ELSE 1 END,
+                 last_seen_at = excluded.last_seen_at,
+                 last_generation = excluded.last_generation",
+            params![g.source, g.external_id, g.title, now, generation],
+        )?;
+    }
+    tx.execute("DELETE FROM discover_seen WHERE last_seen_at < ?1", [now - crate::discover::SEEN_FORGET_SECS])?;
+    tx.commit()?;
+    Ok(())
+}
+
+/// Seen history for one provider, keyed by the provider's numeric game id.
+pub fn list_seen(conn: &Connection, source: &str) -> AppResult<HashMap<i64, crate::discover::Seen>> {
+    let mut stmt = conn.prepare("SELECT external_id, times_seen, last_seen_at FROM discover_seen WHERE source = ?1")?;
+    let rows = stmt
+        .query_map([source], |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(rows
+        .into_iter()
+        .filter_map(|(id, times, last_seen)| Some((id.parse().ok()?, crate::discover::Seen { times, last_seen })))
+        .collect())
+}
+
+pub fn clear_seen(conn: &Connection) -> AppResult<()> {
+    conn.execute("DELETE FROM discover_seen", [])?;
+    Ok(())
 }
 
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
@@ -1407,4 +1453,43 @@ pub fn upcoming(conn: &Connection) -> AppResult<Vec<EpisodeWithShow>> {
     }
     out.sort_by(|a, b| air_cmp(&a.episode, &b.episode));
     Ok(out)
+}
+
+#[cfg(test)]
+mod seen_tests {
+    use super::*;
+
+    fn game(id: &str) -> SeenGame {
+        SeenGame { source: "igdb".into(), external_id: id.into(), title: format!("Game {id}") }
+    }
+
+    fn conn() -> Connection {
+        let c = Connection::open_in_memory().unwrap();
+        c.execute_batch(&schema_sql()).unwrap();
+        c
+    }
+
+    #[test]
+    fn showings_count_once_per_list() {
+        let c = conn();
+        mark_seen(&c, 100, &[game("1"), game("2")], 1_000).unwrap();
+        mark_seen(&c, 100, &[game("1")], 2_000).unwrap();
+        let s = list_seen(&c, "igdb").unwrap();
+        assert_eq!((s[&1].times, s[&1].last_seen), (1, 2_000));
+        assert_eq!((s[&2].times, s[&2].last_seen), (1, 1_000));
+        mark_seen(&c, 200, &[game("1")], 3_000).unwrap();
+        assert_eq!(list_seen(&c, "igdb").unwrap()[&1].times, 2);
+    }
+
+    #[test]
+    fn old_history_is_forgotten_and_clearing_works() {
+        let c = conn();
+        mark_seen(&c, 1, &[game("1")], 1_000).unwrap();
+        mark_seen(&c, 2, &[game("2")], 1_000 + crate::discover::SEEN_FORGET_SECS + 1).unwrap();
+        let s = list_seen(&c, "igdb").unwrap();
+        assert!(!s.contains_key(&1) && s.contains_key(&2));
+        assert!(list_seen(&c, "other").unwrap().is_empty());
+        clear_seen(&c).unwrap();
+        assert!(list_seen(&c, "igdb").unwrap().is_empty());
+    }
 }

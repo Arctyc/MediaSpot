@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { api, CATEGORY_META, DiscoverResult, Recommendation, Section, YearRange } from "../api";
+import { useSeenTracker } from "../useSeenTracker";
 import { inferPlatforms, matchesPlatforms } from "../platforms";
 import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
@@ -24,6 +25,8 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   const queued = useRef(false);
   const [years, setYears] = useState<YearRange | null>(null);
   const promptRating = usePromptRating();
+  const feedRef = useRef<HTMLDivElement>(null);
+  const shown = useRef(new Map<string, Recommendation>());
 
   const load = useCallback(async (refresh: boolean): Promise<void> => {
     if (inFlight.current) {
@@ -118,6 +121,33 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
   const visible = items.slice(0, SHOWN);
   const sections = [...CATEGORY_META.game.sections].sort((a, b) => Number(b.key === "todo") - Number(a.key === "todo"));
   const canRefresh = !loading && !!result && result.refreshIn <= 0;
+  visible.forEach((r) => shown.current.set(`${r.source}:${r.externalId}`, r));
+
+  const reportSeen = useCallback((generation: number, keys: string[]) => {
+    const games = keys.flatMap((k) => {
+      const r = shown.current.get(k);
+      return r ? [{ source: r.source, externalId: r.externalId, title: r.title }] : [];
+    });
+    if (games.length > 0) api.markDiscoverSeen(generation, games).catch(() => {});
+  }, []);
+
+  useSeenTracker({
+    rootRef: feedRef,
+    selector: "[data-seen-key]",
+    signature: visible.map((r) => `${r.source}:${r.externalId}`).join("|"),
+    generation: result?.generatedAt ?? 0,
+    enabled: !!result && result.generatedAt > 0 && !showIgnored,
+    onSeen: reportSeen,
+  });
+
+  async function forgetSeen() {
+    try {
+      await api.clearDiscoverSeen();
+      setResult((prev) => (prev ? { ...prev, cooldownCount: 0 } : prev));
+    } catch (e) {
+      setError(String(e));
+    }
+  }
 
   return (
     <div className="discover">
@@ -125,6 +155,15 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
         {platformsKnown && platforms !== null && <PlatformPicker selected={platforms} onChange={savePlatforms} />}
         {years && <YearRangeFilter value={years} onChange={saveYears} />}
         <div className="spacer" />
+        {result && result.cooldownCount > 0 && (
+          <button
+            className="btn small"
+            onClick={forgetSeen}
+            title={`${result.cooldownCount} games you have already seen are held back from new picks for a while. Click to forget what you have seen.`}
+          >
+            Seen ({result.cooldownCount})
+          </button>
+        )}
         {result && result.ignoredCount > 0 && (
           <button className="btn small" onClick={() => setShowIgnored(true)} title="View and restore ignored games">
             Ignored ({result.ignoredCount})
@@ -174,11 +213,11 @@ export default function DiscoverView({ onAdded }: { onAdded: () => void }) {
         </p>
       )}
 
-      <div className="ep-feed">
+      <div className="ep-feed" ref={feedRef}>
         {visible.map((r) => {
           const key = `${r.source}:${r.externalId}`;
           return (
-            <div className="ep-card discover-card" key={key}>
+            <div className="ep-card discover-card" key={key} data-seen-key={key}>
               <div className="ep-thumb discover-thumb"><Art src={r.imageUrl} title={r.title} /></div>
               <div className="ep-info">
                 <div className="discover-title">

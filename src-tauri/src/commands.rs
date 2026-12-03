@@ -617,6 +617,12 @@ const DISCOVER_RETRY_GAP: std::time::Duration = std::time::Duration::from_secs(3
 /// The saved pool is larger than what is shown so platform filtering still leaves a full list.
 const DISCOVER_KEEP: usize = 300;
 const DISCOVER_SHORTLIST: usize = 320;
+/// Seen games kept in the shortlist so a small pool can still fill the list.
+const DISCOVER_RESERVE: usize = 60;
+/// A list is topped up with seen games only when fewer than this many others remain.
+const DISCOVER_MIN_FRESH: usize = 60;
+/// Pages of tag candidates fetched at most while looking for games that are not cooling.
+const DISCOVER_MAX_PAGES: usize = 3;
 const PLATFORMS_KEY: &str = "discover_platforms";
 const YEARS_KEY: &str = "discover_years";
 const PLATFORM_LIST_KEY: &str = "igdb_platform_names";
@@ -648,6 +654,7 @@ async fn build_game_recommendations(
     sources: &[discover::Source],
     ignored: &std::collections::HashSet<i64>,
     years: &YearRange,
+    cooling: &std::collections::HashMap<i64, i64>,
 ) -> AppResult<Vec<Recommendation>> {
     let bounds = discover::year_bounds(years);
     let owned: std::collections::HashSet<i64> = sources.iter().map(|s| s.id).chain(ignored.iter().copied()).collect();
@@ -659,14 +666,24 @@ async fn build_game_recommendations(
     let profile = discover::build_profile(sources, &metas);
     let owned_collections: std::collections::HashSet<i64> = metas.iter().flat_map(|m| m.collections.iter().copied()).collect();
     let now = Utc::now().timestamp();
-    let from_tags = igdb::tag_candidates(state, settings, &profile.top_tags(5), bounds).await;
     let from_similar: Vec<discover::Candidate> =
         profile.similar.keys().map(|id| discover::Candidate { id: *id, tags: Vec::new(), rating_count: 0 }).collect();
-    let shortlist = discover::shortlist(&profile, vec![from_tags, from_similar], &owned, DISCOVER_SHORTLIST);
+    let top_tags = profile.top_tags(5);
+    let mut from_tags: Vec<discover::Candidate> = Vec::new();
+    for page in 0..DISCOVER_MAX_PAGES {
+        let batch = igdb::tag_candidates(state, settings, &top_tags, bounds, page).await;
+        let full = batch.len() >= igdb::TAG_PAGE;
+        from_tags.extend(batch);
+        if !full || discover::fresh_count(&[from_tags.as_slice(), from_similar.as_slice()], &owned, cooling) >= DISCOVER_SHORTLIST {
+            break;
+        }
+    }
+    let shortlist =
+        discover::shortlist(&profile, vec![from_tags, from_similar], &owned, cooling, DISCOVER_SHORTLIST, DISCOVER_RESERVE);
     let details = igdb::candidate_details(state, settings, &shortlist.iter().map(|c| c.id).collect::<Vec<_>>()).await?;
 
     let titles: std::collections::HashMap<i64, &str> = sources.iter().map(|s| (s.id, s.title.as_str())).collect();
-    let mut scored: Vec<(f64, Recommendation)> = details
+    let scored: Vec<(i64, f64, Recommendation)> = details
         .into_iter()
         .filter(|d| d.result.image_url.is_some() && !owned.contains(&d.candidate.id))
         .filter(|d| discover::in_range(d.released, bounds))
@@ -687,6 +704,7 @@ async fn build_game_recommendations(
             let genres: Vec<String> = d.tag_names.iter().take(4).map(|(_, n)| n.clone()).collect();
             let r = d.result;
             (
+                d.candidate.id,
                 score,
                 Recommendation {
                     source: r.source,
@@ -704,8 +722,7 @@ async fn build_game_recommendations(
             )
         })
         .collect();
-    scored.sort_by(|a, b| b.0.total_cmp(&a.0));
-    Ok(scored.into_iter().take(DISCOVER_KEEP).map(|(_, r)| r).collect())
+    Ok(discover::arrange(scored, cooling, DISCOVER_KEEP, DISCOVER_MIN_FRESH))
 }
 
 /// Recommended games for the library. Served from a local cache; the provider is contacted only
@@ -716,7 +733,7 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
     use std::sync::atomic::Ordering;
 
     let settings = state.with_db(db::load_settings)?;
-    let (sources, cache, ignored) = state.with_db(|c| {
+    let (sources, cache, ignored, seen) = state.with_db(|c| {
         let sources: Vec<discover::Source> = db::list_items_raw(c, "game", None, false)?
             .into_iter()
             .filter(|i| i.source == "igdb")
@@ -726,14 +743,15 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
             .collect();
         let cache = db::get_setting(c, DISCOVER_KEY)?.and_then(|s| serde_json::from_str::<DiscoverCache>(&s).ok());
         let ignored = db::list_ignored(c)?;
-        Ok((sources, cache, ignored))
+        let seen = db::list_seen(c, "igdb")?;
+        Ok((sources, cache, ignored, seen))
     })?;
     let ignored_count = ignored.len() as i64;
     let ignored_ids: std::collections::HashSet<i64> =
         ignored.iter().filter(|g| g.source == "igdb").filter_map(|g| g.external_id.parse().ok()).collect();
 
     if sources.is_empty() {
-        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0, ignored_count });
+        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0, ignored_count, cooldown_count: 0 });
     }
 
     let years = state.with_db(|c| Ok(load_years(c)))?;
@@ -765,7 +783,8 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
         if !wait.is_zero() {
             tokio::time::sleep(wait).await;
         }
-        let items = build_game_recommendations(&state, &settings, &sources, &ignored_ids, &years).await?;
+        let cooling = discover::cooling(&seen, Utc::now().timestamp());
+        let items = build_game_recommendations(&state, &settings, &sources, &ignored_ids, &years, &cooling).await?;
         let fresh = DiscoverCache { version: DISCOVER_VERSION, years: years.clone(), signature: sig, generated_at: Utc::now().timestamp(), items };
         let json = serde_json::to_string(&fresh).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
         state.with_db(|c| db::set_setting(c, DISCOVER_KEY, &json))?;
@@ -773,6 +792,7 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
     }
 
     let cache = cache.expect("cache exists after a rebuild");
+    let cooldown_count = discover::cooling(&seen, Utc::now().timestamp()).len() as i64;
     let items = state.with_db(|c| {
         let mut out = Vec::with_capacity(cache.items.len());
         for r in cache.items {
@@ -788,7 +808,21 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
         generated_at: cache.generated_at,
         refresh_in: (DISCOVER_MIN_AGE - (Utc::now().timestamp() - cache.generated_at)).max(0),
         ignored_count,
+        cooldown_count,
     })
+}
+
+/// Records recommendations that were on screen long enough to count as seen. `generation` is the
+/// `generatedAt` of the list they came from.
+#[tauri::command]
+pub fn mark_discover_seen(state: State<'_, AppState>, generation: i64, games: Vec<SeenGame>) -> AppResult<()> {
+    state.with_db(|c| db::mark_seen(c, generation, &games, Utc::now().timestamp()))
+}
+
+/// Forgets which recommendations were seen, so they are eligible for new lists again.
+#[tauri::command]
+pub fn clear_discover_seen(state: State<'_, AppState>) -> AppResult<()> {
+    state.with_db(db::clear_seen)
 }
 
 fn load_years(c: &rusqlite::Connection) -> YearRange {

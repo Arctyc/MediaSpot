@@ -87,6 +87,8 @@ fn main() {
             commands::upcoming,
             commands::refresh_all_tv,
             commands::discover_games,
+            commands::mark_discover_seen,
+            commands::clear_discover_seen,
             commands::ignore_game,
             commands::unignore_game,
             commands::list_ignored_games,

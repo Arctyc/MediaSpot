@@ -95,8 +95,47 @@ impl Profile {
     }
 }
 
-/// Merges candidate pools, drops owned games and keeps the `n` best by score.
-pub fn shortlist(profile: &Profile, pools: Vec<Vec<Candidate>>, owned: &HashSet<i64>, n: usize) -> Vec<Candidate> {
+/// How long a game that was shown stays out of rebuilt lists after its first showing. Each further
+/// showing in a different list doubles the wait, up to the maximum.
+pub const COOLDOWN_BASE_SECS: i64 = 14 * 24 * 60 * 60;
+pub const COOLDOWN_MAX_SECS: i64 = 120 * 24 * 60 * 60;
+/// Showing history older than this is forgotten.
+pub const SEEN_FORGET_SECS: i64 = 365 * 24 * 60 * 60;
+
+/// What is recorded about a game that was shown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Seen {
+    /// Number of different lists that showed the game.
+    pub times: i64,
+    /// Unix second of the latest showing.
+    pub last_seen: i64,
+}
+
+pub fn cooldown_secs(times: i64) -> i64 {
+    let doublings = (times - 1).clamp(0, 20) as u32;
+    COOLDOWN_BASE_SECS.saturating_mul(1i64 << doublings).min(COOLDOWN_MAX_SECS)
+}
+
+/// Seconds of cooldown left for each game that is still on cooldown.
+pub fn cooling(seen: &HashMap<i64, Seen>, now: i64) -> HashMap<i64, i64> {
+    seen.iter()
+        .filter_map(|(id, s)| {
+            let left = s.last_seen + cooldown_secs(s.times) - now;
+            (left > 0).then_some((*id, left))
+        })
+        .collect()
+}
+
+/// Merges candidate pools and drops owned games. Keeps the `n` best games that are not cooling,
+/// plus the `reserve` best cooling ones as a fallback for small pools.
+pub fn shortlist(
+    profile: &Profile,
+    pools: Vec<Vec<Candidate>>,
+    owned: &HashSet<i64>,
+    cooling: &HashMap<i64, i64>,
+    n: usize,
+    reserve: usize,
+) -> Vec<Candidate> {
     let mut all: HashMap<i64, Candidate> = HashMap::new();
     for c in pools.into_iter().flatten() {
         if !owned.contains(&c.id) {
@@ -105,7 +144,33 @@ pub fn shortlist(profile: &Profile, pools: Vec<Vec<Candidate>>, owned: &HashSet<
     }
     let mut v: Vec<(f64, Candidate)> = all.into_values().map(|c| (profile.score(&c), c)).collect();
     v.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
-    v.into_iter().take(n).map(|(_, c)| c).collect()
+    let (rested, tired): (Vec<_>, Vec<_>) = v.into_iter().partition(|(_, c)| !cooling.contains_key(&c.id));
+    rested.into_iter().take(n).chain(tired.into_iter().take(reserve)).map(|(_, c)| c).collect()
+}
+
+/// Distinct candidates that are neither owned nor cooling.
+pub fn fresh_count(pools: &[&[Candidate]], owned: &HashSet<i64>, cooling: &HashMap<i64, i64>) -> usize {
+    pools
+        .iter()
+        .flat_map(|p| p.iter())
+        .map(|c| c.id)
+        .filter(|id| !owned.contains(id) && !cooling.contains_key(id))
+        .collect::<HashSet<_>>()
+        .len()
+}
+
+/// Orders scored items `(id, score, item)` best first. Games that are cooling go last and are only
+/// kept, soonest to return first, when fewer than `min_fresh` other games remain.
+pub fn arrange<T>(mut scored: Vec<(i64, f64, T)>, cooling: &HashMap<i64, i64>, keep: usize, min_fresh: usize) -> Vec<T> {
+    scored.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+    let (mut fresh, mut tired): (Vec<_>, Vec<_>) = scored.into_iter().partition(|(id, _, _)| !cooling.contains_key(id));
+    fresh.truncate(keep);
+    if fresh.len() < min_fresh {
+        tired.sort_by_key(|(id, _, _)| cooling[id]);
+        tired.truncate(min_fresh - fresh.len());
+        fresh.extend(tired);
+    }
+    fresh.into_iter().map(|(_, _, t)| t).collect()
 }
 
 /// Unix second bounds for a year range: from the start of the first year up to the start of the year after the last.
@@ -195,9 +260,70 @@ mod tests {
     fn shortlist_drops_owned_and_dedupes() {
         let p = build_profile(&[src(1, 10)], &[meta(1, &[10, 11], &[5])]);
         let owned: HashSet<i64> = [11].into_iter().collect();
-        let out = shortlist(&p, vec![vec![cand(10, &[], 0)], vec![cand(10, &[5], 50), cand(11, &[5], 50), cand(12, &[5], 50)]], &owned, 5);
+        let none = HashMap::new();
+        let pools = vec![vec![cand(10, &[], 0)], vec![cand(10, &[5], 50), cand(11, &[5], 50), cand(12, &[5], 50)]];
+        let out = shortlist(&p, pools, &owned, &none, 5, 0);
         let ids: Vec<i64> = out.iter().map(|c| c.id).collect();
         assert_eq!(ids, vec![10, 12]);
+    }
+
+    #[test]
+    fn shortlist_skips_cooling_games_but_reserves_some() {
+        let p = build_profile(&[src(1, 10)], &[meta(1, &[10], &[5])]);
+        let pool = vec![vec![cand(10, &[5], 500), cand(11, &[5], 400), cand(12, &[5], 300), cand(13, &[5], 200)]];
+        let cooling: HashMap<i64, i64> = [(10, 100), (11, 50)].into_iter().collect();
+        let ids = |v: Vec<Candidate>| v.iter().map(|c| c.id).collect::<Vec<_>>();
+        assert_eq!(ids(shortlist(&p, pool.clone(), &HashSet::new(), &cooling, 2, 0)), vec![12, 13]);
+        assert_eq!(ids(shortlist(&p, pool, &HashSet::new(), &cooling, 1, 1)), vec![12, 10]);
+    }
+
+    #[test]
+    fn cooldown_doubles_per_showing_and_caps() {
+        let day = 24 * 60 * 60;
+        assert_eq!(cooldown_secs(0), 14 * day);
+        assert_eq!(cooldown_secs(1), 14 * day);
+        assert_eq!(cooldown_secs(2), 28 * day);
+        assert_eq!(cooldown_secs(3), 56 * day);
+        assert_eq!(cooldown_secs(4), 112 * day);
+        assert_eq!(cooldown_secs(5), COOLDOWN_MAX_SECS);
+        assert_eq!(cooldown_secs(500), COOLDOWN_MAX_SECS);
+    }
+
+    #[test]
+    fn cooling_reports_time_left_only_while_active() {
+        let day = 24 * 60 * 60;
+        let now = 1_000_000_000;
+        let seen: HashMap<i64, Seen> = [
+            (1, Seen { times: 1, last_seen: now - 13 * day }),
+            (2, Seen { times: 1, last_seen: now - 15 * day }),
+            (3, Seen { times: 2, last_seen: now - 15 * day }),
+        ]
+        .into_iter()
+        .collect();
+        let c = cooling(&seen, now);
+        assert_eq!(c.get(&1), Some(&day));
+        assert!(!c.contains_key(&2));
+        assert_eq!(c.get(&3), Some(&(13 * day)));
+    }
+
+    #[test]
+    fn fresh_count_ignores_owned_cooling_and_duplicates() {
+        let owned: HashSet<i64> = [1].into_iter().collect();
+        let cooling: HashMap<i64, i64> = [(2, 5)].into_iter().collect();
+        let a = [cand(1, &[], 0), cand(2, &[], 0), cand(3, &[], 0)];
+        let b = [cand(3, &[], 0), cand(4, &[], 0)];
+        assert_eq!(fresh_count(&[&a, &b], &owned, &cooling), 2);
+    }
+
+    #[test]
+    fn arrange_puts_cooling_games_last_and_only_backfills_when_thin() {
+        let scored = || vec![(1, 9.0, "a"), (2, 8.0, "b"), (3, 7.0, "c"), (4, 6.0, "d")];
+        let cooling: HashMap<i64, i64> = [(1, 300), (2, 100)].into_iter().collect();
+        assert_eq!(arrange(scored(), &cooling, 10, 2), vec!["c", "d"]);
+        assert_eq!(arrange(scored(), &cooling, 10, 3), vec!["c", "d", "b"]);
+        assert_eq!(arrange(scored(), &cooling, 10, 4), vec!["c", "d", "b", "a"]);
+        assert_eq!(arrange(scored(), &cooling, 1, 0), vec!["c"]);
+        assert_eq!(arrange(scored(), &HashMap::new(), 10, 0), vec!["a", "b", "c", "d"]);
     }
 
     #[test]

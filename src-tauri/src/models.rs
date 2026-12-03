@@ -267,6 +267,15 @@ pub struct YearRange {
     pub max: Option<i32>,
 }
 
+/// A recommendation that was on screen long enough to count as seen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SeenGame {
+    pub source: String,
+    pub external_id: String,
+    pub title: String,
+}
+
 /// A game hidden from recommendations, kept with enough data to list it without the provider.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -287,4 +296,6 @@ pub struct DiscoverResult {
     /// Seconds until the list can be rebuilt.
     pub refresh_in: i64,
     pub ignored_count: i64,
+    /// Games held back from new lists because they were already seen.
+    pub cooldown_count: i64,
 }

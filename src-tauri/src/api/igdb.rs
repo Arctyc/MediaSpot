@@ -460,8 +460,18 @@ pub async fn game_meta(state: &AppState, st: &Settings, ids: &[i64]) -> AppResul
         .collect())
 }
 
-/// Well-reviewed games sharing any of the given tags, in a single request. Empty on failure.
-pub async fn tag_candidates(state: &AppState, st: &Settings, tags: &[i64], bounds: (Option<i64>, Option<i64>)) -> Vec<Candidate> {
+/// Games returned per page of tag candidates.
+pub const TAG_PAGE: usize = 500;
+
+/// One page of well-reviewed games sharing any of the given tags, most reviewed first, in a single
+/// request. Empty on failure.
+pub async fn tag_candidates(
+    state: &AppState,
+    st: &Settings,
+    tags: &[i64],
+    bounds: (Option<i64>, Option<i64>),
+    page: usize,
+) -> Vec<Candidate> {
     let genres: Vec<i64> = tags.iter().copied().filter(|t| *t < THEME_TAG).collect();
     let themes: Vec<i64> = tags.iter().copied().filter(|t| *t >= THEME_TAG).map(|t| t - THEME_TAG).collect();
     let mut matches = Vec::new();
@@ -484,7 +494,8 @@ pub async fn tag_candidates(state: &AppState, st: &Settings, tags: &[i64], bound
     let attempts = [format!("({}) & {common}", matches.join(" | ")), format!("{} & {common}", matches[0])];
     for filter in attempts {
         let body = format!(
-            "fields id,genres,themes,total_rating_count; where {filter}; sort total_rating_count desc; limit 300;"
+            "fields id,genres,themes,total_rating_count; where {filter}; sort total_rating_count desc, id asc; limit {TAG_PAGE}; offset {};",
+            page * TAG_PAGE
         );
         if let Ok(v) = igdb_post(state, st, "games", body).await {
             return v
