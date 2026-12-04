@@ -298,6 +298,4 @@ pub struct DiscoverResult {
     /// Seconds until the list can be rebuilt.
     pub refresh_in: i64,
     pub ignored_count: i64,
-    /// Games held back from new lists because they were already seen.
-    pub cooldown_count: i64,
 }

@@ -63,7 +63,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
 
   const isTv = category === "tv";
   const [libTab, setLibTab] = useState<"library" | "discover">("library");
-  const discoverEnabled = category === "game";
+  const discoverEnabled = category === "game" || category === "movie";
   const tab: TvTab | "discover" = isTv ? tvTab : libTab;
   const rootRef = useRef<HTMLDivElement>(null);
   const rememberScroll = useTabScroll(rootRef, tab);
@@ -349,7 +349,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
       )}
       {visited.has("discover") && (
         <div style={panel("discover")}>
-          <DiscoverView onAdded={onReload} onOpen={onOpenPreview} addedKeys={addedKeys} />
+          <DiscoverView category={category} onAdded={onReload} onOpen={onOpenPreview} addedKeys={addedKeys} />
         </div>
       )}
       {visited.has("next") && (

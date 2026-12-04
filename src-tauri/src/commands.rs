@@ -623,7 +623,6 @@ pub async fn refresh_all_tv(app: AppHandle, state: State<'_, AppState>, stale_ho
 }
 // ---------------------------------------------------------------- discover
 
-const DISCOVER_KEY: &str = "discover_games";
 const DISCOVER_VERSION: u32 = 2;
 /// The list is rebuilt at most this often, however it is triggered.
 const DISCOVER_MIN_AGE: i64 = 15 * 60;
@@ -641,7 +640,11 @@ const DISCOVER_MIN_FRESH: usize = 60;
 /// Pages of tag candidates fetched at most while looking for games that are not cooling.
 const DISCOVER_MAX_PAGES: usize = 3;
 const PLATFORMS_KEY: &str = "discover_platforms";
-const YEARS_KEY: &str = "discover_years";
+/// Movies whose recommendations seed the list.
+const MOVIE_SEEDS: usize = 30;
+/// Pages of TMDB discover results fetched per ordering.
+const MOVIE_POPULAR_PAGES: usize = 4;
+const MOVIE_RATED_PAGES: usize = 2;
 const PLATFORM_LIST_KEY: &str = "igdb_platform_names";
 const PLATFORM_LIST_TTL: i64 = 30 * 24 * 60 * 60;
 
@@ -655,6 +658,23 @@ struct DiscoverCache {
     signature: String,
     generated_at: i64,
     items: Vec<Recommendation>,
+}
+
+/// The provider id used for a category's recommendations.
+fn discover_source(category: &str) -> AppResult<&'static str> {
+    match category {
+        "game" => Ok("igdb"),
+        "movie" => Ok("tmdb"),
+        _ => err("Discovery is not available for this category yet."),
+    }
+}
+
+fn discover_key(category: &str) -> String {
+    format!("discover_{category}")
+}
+
+fn years_key(category: &str) -> String {
+    if category == "game" { "discover_years".to_string() } else { format!("discover_years_{category}") }
 }
 
 struct BusyGuard<'a>(&'a std::sync::atomic::AtomicBool);
@@ -742,36 +762,180 @@ async fn build_game_recommendations(
     Ok(discover::arrange(scored, cooling, DISCOVER_KEEP, DISCOVER_MIN_FRESH))
 }
 
-/// Recommended games for the library. Served from a local cache; the provider is contacted only
-/// when the cache is missing, a day old, or the library changed and the cache is at least 15
-/// minutes old. A rebuild makes three IGDB requests, spaced out.
-#[tauri::command]
-pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppResult<DiscoverResult> {
-    use std::sync::atomic::Ordering;
+/// Unix second at the start of a "YYYY-MM-DD" date.
+fn date_ts(date: &str) -> Option<i64> {
+    chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|d| d.and_utc().timestamp())
+}
 
-    let settings = state.with_db(db::load_settings)?;
-    let (sources, cache, ignored, seen) = state.with_db(|c| {
-        let sources: Vec<discover::Source> = db::list_items_raw(c, "game", None, false)?
-            .into_iter()
-            .filter(|i| i.source == "igdb")
-            .filter_map(|i| {
-                Some(discover::Source { id: i.external_id.as_deref()?.parse().ok()?, title: i.title, rating: i.rating })
-            })
-            .collect();
-        let cache = db::get_setting(c, DISCOVER_KEY)?.and_then(|s| serde_json::from_str::<DiscoverCache>(&s).ok());
-        let ignored = db::list_ignored(c)?;
-        let seen = db::list_seen(c, "igdb")?;
-        Ok((sources, cache, ignored, seen))
-    })?;
-    let ignored_count = ignored.len() as i64;
-    let ignored_ids: std::collections::HashSet<i64> =
-        ignored.iter().filter(|g| g.source == "igdb").filter_map(|g| g.external_id.parse().ok()).collect();
+async fn build_movie_recommendations(
+    state: &AppState,
+    settings: &Settings,
+    sources: &[discover::Source],
+    tags: &std::collections::HashMap<i64, Vec<i64>>,
+    ignored: &std::collections::HashSet<i64>,
+    years: &YearRange,
+    cooling: &std::collections::HashMap<i64, i64>,
+) -> AppResult<Vec<Recommendation>> {
+    use std::collections::{HashMap, HashSet};
 
-    if sources.is_empty() {
-        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0, ignored_count, cooldown_count: 0 });
+    let bounds = discover::year_bounds(years);
+    let owned: HashSet<i64> = sources.iter().map(|s| s.id).chain(ignored.iter().copied()).collect();
+    let mut ranked: Vec<&discover::Source> = sources.iter().collect();
+    ranked.sort_by(|a, b| discover::weight(b.rating).total_cmp(&discover::weight(a.rating)).then(a.id.cmp(&b.id)));
+    let key = settings.tmdb_key.as_str();
+
+    let mut listings: HashMap<i64, tmdb::Listing> = HashMap::new();
+    let mut first_err = None;
+    let mut similar: HashMap<i64, Vec<i64>> = HashMap::new();
+    for seed in ranked.iter().filter(|s| discover::weight(s.rating) > 0.0).take(MOVIE_SEEDS) {
+        match tmdb::recommendations(&state.http, key, seed.id).await {
+            Ok(list) => {
+                similar.insert(seed.id, list.iter().map(|l| l.id).collect());
+                for l in list {
+                    listings.entry(l.id).or_insert(l);
+                }
+            }
+            Err(e) => {
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    let metas: Vec<discover::SourceMeta> = sources
+        .iter()
+        .map(|s| discover::SourceMeta {
+            id: s.id,
+            similar: similar.get(&s.id).cloned().unwrap_or_default(),
+            tags: tags.get(&s.id).cloned().unwrap_or_default(),
+            collections: Vec::new(),
+        })
+        .collect();
+    let profile = discover::build_profile(sources, &metas);
+
+    let from = years.min.map(|y| format!("{y}-01-01"));
+    let until = years.max.map(|y| format!("{y}-12-31"));
+    let top_genres = profile.top_tags(3);
+    let mut discovered: Vec<i64> = Vec::new();
+    for (sort, pages) in [(tmdb::DiscoverSort::Popularity, MOVIE_POPULAR_PAGES), (tmdb::DiscoverSort::Rating, MOVIE_RATED_PAGES)] {
+        for page in 0..pages {
+            match tmdb::discover(&state.http, key, &top_genres, from.as_deref(), until.as_deref(), sort, page).await {
+                Ok(batch) if !batch.is_empty() => {
+                    for l in batch {
+                        discovered.push(l.id);
+                        listings.entry(l.id).or_insert(l);
+                    }
+                }
+                Ok(_) => break,
+                Err(e) => {
+                    first_err.get_or_insert(e);
+                    break;
+                }
+            }
+        }
+    }
+    if listings.is_empty() {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
     }
 
-    let years = state.with_db(|c| Ok(load_years(c)))?;
+    let candidate = |id: &i64| {
+        listings.get(id).map(|l| discover::Candidate { id: l.id, tags: l.genre_ids.clone(), rating_count: l.vote_count })
+    };
+    let from_similar: Vec<discover::Candidate> = profile.similar.keys().filter_map(candidate).collect();
+    let from_tags: Vec<discover::Candidate> = discovered.iter().filter_map(candidate).collect();
+    let shortlist =
+        discover::shortlist(&profile, vec![from_tags, from_similar], &owned, cooling, DISCOVER_SHORTLIST, DISCOVER_RESERVE);
+
+    let today = Utc::now().format("%Y-%m-%d").to_string();
+    let titles: HashMap<i64, &str> = sources.iter().map(|s| (s.id, s.title.as_str())).collect();
+    let scored: Vec<(i64, f64, Recommendation)> = shortlist
+        .iter()
+        .filter_map(|c| listings.get(&c.id).map(|l| (c, l)))
+        .filter(|(_, l)| l.image_url.is_some())
+        .filter(|(_, l)| l.vote_count >= 20 || l.release_date.as_deref().map_or(false, |d| d > today.as_str()))
+        .filter(|(_, l)| discover::in_range(l.release_date.as_deref().and_then(date_ts), bounds))
+        .map(|(c, l)| {
+            let because: Vec<&str> = profile.because(c.id).iter().filter_map(|i| titles.get(i).copied()).take(2).collect();
+            let mut liked: Vec<i64> =
+                c.tags.iter().copied().filter(|t| profile.affinity.get(t).copied().unwrap_or(0.0) > 0.0).collect();
+            liked.sort_by(|a, b| profile.affinity[b].total_cmp(&profile.affinity[a]).then(a.cmp(b)));
+            let liked_names: Vec<&str> = liked.iter().filter_map(|t| tmdb::genre_name(*t)).take(2).collect();
+            let reason = if !because.is_empty() {
+                format!("Similar to {}", because.join(", "))
+            } else if !liked_names.is_empty() {
+                format!("Matches your taste for {}", liked_names.join(", "))
+            } else {
+                "Popular pick".to_string()
+            };
+            (
+                c.id,
+                profile.score(c),
+                Recommendation {
+                    source: "tmdb".into(),
+                    external_id: l.id.to_string(),
+                    title: l.title.clone(),
+                    developer: None,
+                    summary: l.summary.clone(),
+                    image_url: l.image_url.clone(),
+                    year: api::year_of(&l.release_date),
+                    genres: l.genre_ids.iter().filter_map(|g| tmdb::genre_name(*g)).take(4).map(String::from).collect(),
+                    rating: (l.vote_count >= 50).then(|| (l.vote_average * 10.0).round() as i64),
+                    reason,
+                    platforms: Vec::new(),
+                },
+            )
+        })
+        .collect();
+    Ok(discover::arrange(scored, cooling, DISCOVER_KEEP, DISCOVER_MIN_FRESH))
+}
+
+/// Library entries that feed recommendations, with TMDB genre ids for movies.
+fn discover_sources(
+    c: &rusqlite::Connection,
+    category: &str,
+    provider: &str,
+) -> AppResult<(Vec<discover::Source>, std::collections::HashMap<i64, Vec<i64>>)> {
+    let mut tags = std::collections::HashMap::new();
+    let mut sources = Vec::new();
+    for i in db::list_items_raw(c, category, None, false)?.into_iter().filter(|i| i.source == provider) {
+        let Some(id) = i.external_id.as_deref().and_then(|e| e.parse::<i64>().ok()) else { continue };
+        if category == "movie" {
+            let ids: Vec<i64> = i.extra["genres"]
+                .as_array()
+                .map(|a| a.iter().filter_map(|g| g.as_str().and_then(tmdb::genre_id)).collect())
+                .unwrap_or_default();
+            tags.insert(id, ids);
+        }
+        sources.push(discover::Source { id, title: i.title, rating: i.rating });
+    }
+    Ok((sources, tags))
+}
+
+/// Recommendations for the library of a category. Served from a local cache; the provider is
+/// contacted only when the cache is missing, a day old, or the library changed and the cache is at
+/// least 15 minutes old. Rebuilds are spaced out.
+#[tauri::command]
+pub async fn discover_items(state: State<'_, AppState>, category: String, refresh: bool) -> AppResult<DiscoverResult> {
+    use std::sync::atomic::Ordering;
+
+    let provider = discover_source(&category)?;
+    let settings = state.with_db(db::load_settings)?;
+    let cache_key = discover_key(&category);
+    let (sources, tags, cache, ignored, seen) = state.with_db(|c| {
+        let (sources, tags) = discover_sources(c, &category, provider)?;
+        let cache = db::get_setting(c, &cache_key)?.and_then(|s| serde_json::from_str::<DiscoverCache>(&s).ok());
+        let ignored: Vec<IgnoredGame> = db::list_ignored(c)?.into_iter().filter(|g| g.source == provider).collect();
+        let seen = db::list_seen(c, provider)?;
+        Ok((sources, tags, cache, ignored, seen))
+    })?;
+    let ignored_count = ignored.len() as i64;
+    let ignored_ids: std::collections::HashSet<i64> = ignored.iter().filter_map(|g| g.external_id.parse().ok()).collect();
+
+    if sources.is_empty() {
+        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0, ignored_count });
+    }
+
+    let years = state.with_db(|c| Ok(load_years(c, &category)))?;
     let now = Utc::now().timestamp();
     let sig = discover::signature(&sources);
     let rebuild = match &cache {
@@ -801,20 +965,23 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
             tokio::time::sleep(wait).await;
         }
         let cooling = discover::cooling(&seen, Utc::now().timestamp());
-        let items = build_game_recommendations(&state, &settings, &sources, &ignored_ids, &years, &cooling).await?;
+        let items = if category == "movie" {
+            build_movie_recommendations(&state, &settings, &sources, &tags, &ignored_ids, &years, &cooling).await?
+        } else {
+            build_game_recommendations(&state, &settings, &sources, &ignored_ids, &years, &cooling).await?
+        };
         let fresh = DiscoverCache { version: DISCOVER_VERSION, years: years.clone(), signature: sig, generated_at: Utc::now().timestamp(), items };
         let json = serde_json::to_string(&fresh).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
-        state.with_db(|c| db::set_setting(c, DISCOVER_KEY, &json))?;
+        state.with_db(|c| db::set_setting(c, &cache_key, &json))?;
         cache = Some(fresh);
     }
 
     let cache = cache.expect("cache exists after a rebuild");
-    let cooldown_count = discover::cooling(&seen, Utc::now().timestamp()).len() as i64;
     let items = state.with_db(|c| {
         let mut out = Vec::with_capacity(cache.items.len());
         for r in cache.items {
-            let hidden = r.source == "igdb" && r.external_id.parse::<i64>().map_or(false, |id| ignored_ids.contains(&id));
-            if !hidden && db::find_existing(c, "game", &r.source, &r.external_id)?.is_none() {
+            let hidden = r.source == provider && r.external_id.parse::<i64>().map_or(false, |id| ignored_ids.contains(&id));
+            if !hidden && db::find_existing(c, &category, &r.source, &r.external_id)?.is_none() {
                 out.push(r);
             }
         }
@@ -825,7 +992,6 @@ pub async fn discover_games(state: State<'_, AppState>, refresh: bool) -> AppRes
         generated_at: cache.generated_at,
         refresh_in: (DISCOVER_MIN_AGE - (Utc::now().timestamp() - cache.generated_at)).max(0),
         ignored_count,
-        cooldown_count,
     })
 }
 
@@ -836,24 +1002,18 @@ pub fn mark_discover_seen(state: State<'_, AppState>, generation: i64, games: Ve
     state.with_db(|c| db::mark_seen(c, generation, &games, Utc::now().timestamp()))
 }
 
-/// Forgets which recommendations were seen, so they are eligible for new lists again.
-#[tauri::command]
-pub fn clear_discover_seen(state: State<'_, AppState>) -> AppResult<()> {
-    state.with_db(db::clear_seen)
-}
-
-fn load_years(c: &rusqlite::Connection) -> YearRange {
-    db::get_setting(c, YEARS_KEY).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
+fn load_years(c: &rusqlite::Connection, category: &str) -> YearRange {
+    db::get_setting(c, &years_key(category)).ok().flatten().and_then(|s| serde_json::from_str(&s).ok()).unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn get_discover_years(state: State<'_, AppState>) -> AppResult<YearRange> {
-    state.with_db(|c| Ok(load_years(c)))
+pub fn get_discover_years(state: State<'_, AppState>, category: String) -> AppResult<YearRange> {
+    state.with_db(|c| Ok(load_years(c, &category)))
 }
 
 /// Saves the release year range. A reversed range is swapped.
 #[tauri::command]
-pub fn set_discover_years(state: State<'_, AppState>, range: YearRange) -> AppResult<()> {
+pub fn set_discover_years(state: State<'_, AppState>, category: String, range: YearRange) -> AppResult<()> {
     let clamp = |y: Option<i32>| y.map(|y| y.clamp(1950, 2100));
     let (mut min, mut max) = (clamp(range.min), clamp(range.max));
     if let (Some(a), Some(b)) = (min, max) {
@@ -862,7 +1022,7 @@ pub fn set_discover_years(state: State<'_, AppState>, range: YearRange) -> AppRe
         }
     }
     let json = serde_json::to_string(&YearRange { min, max }).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
-    state.with_db(|c| db::set_setting(c, YEARS_KEY, &json))
+    state.with_db(|c| db::set_setting(c, &years_key(&category), &json))
 }
 
 #[tauri::command]
@@ -876,8 +1036,9 @@ pub fn unignore_game(state: State<'_, AppState>, source: String, external_id: St
 }
 
 #[tauri::command]
-pub fn list_ignored_games(state: State<'_, AppState>) -> AppResult<Vec<IgnoredGame>> {
-    state.with_db(db::list_ignored)
+pub fn list_ignored_games(state: State<'_, AppState>, category: String) -> AppResult<Vec<IgnoredGame>> {
+    let provider = discover_source(&category)?;
+    state.with_db(|c| Ok(db::list_ignored(c)?.into_iter().filter(|g| g.source == provider).collect()))
 }
 
 /// The chosen platform names, or null when the question has not been answered yet.

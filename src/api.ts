@@ -143,8 +143,6 @@ export interface DiscoverResult {
   /** Seconds until the list can be rebuilt. */
   refreshIn: number;
   ignoredCount: number;
-  /** Games held back from new lists because they were already seen. */
-  cooldownCount: number;
 }
 
 export interface Settings {
@@ -285,14 +283,13 @@ export const api = {
   search: (category: Category, query: string) => invoke<SearchResult[]>("search", { category, query }),
   addFromSearch: (category: Category, source: string, externalId: string, section: Section, seriesId: number | null = null) =>
     invoke<Item>("add_from_search", { category, source, externalId, section, seriesId }),
-  discoverGames: (refresh: boolean) => invoke<DiscoverResult>("discover_games", { refresh }),
+  discover: (category: Category, refresh: boolean) => invoke<DiscoverResult>("discover_items", { category, refresh }),
   markDiscoverSeen: (generation: number, games: SeenGame[]) => invoke<void>("mark_discover_seen", { generation, games }),
-  clearDiscoverSeen: () => invoke<void>("clear_discover_seen"),
   ignoreGame: (game: IgnoredGame) => invoke<void>("ignore_game", { game }),
   unignoreGame: (source: string, externalId: string) => invoke<void>("unignore_game", { source, externalId }),
-  listIgnoredGames: () => invoke<IgnoredGame[]>("list_ignored_games"),
-  getDiscoverYears: () => invoke<YearRange>("get_discover_years"),
-  setDiscoverYears: (range: YearRange) => invoke<void>("set_discover_years", { range }),
+  listIgnoredGames: (category: Category) => invoke<IgnoredGame[]>("list_ignored_games", { category }),
+  getDiscoverYears: (category: Category) => invoke<YearRange>("get_discover_years", { category }),
+  setDiscoverYears: (category: Category, range: YearRange) => invoke<void>("set_discover_years", { category, range }),
   getDiscoverPlatforms: () => invoke<string[] | null>("get_discover_platforms"),
   setDiscoverPlatforms: (platforms: string[]) => invoke<void>("set_discover_platforms", { platforms }),
   listPlatforms: () => invoke<string[]>("list_platforms"),

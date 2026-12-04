@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
-import { api, IgnoredGame } from "../api";
+import { api, Category, CATEGORY_META, IgnoredGame } from "../api";
 import Art from "./Art";
 
-/** Ignored games with a search box, so they can be brought back. */
-export default function IgnoredDialog({ onClose, onUnignored }: { onClose: () => void; onUnignored: (g: IgnoredGame) => void }) {
+/** Ignored entries of a category with a search box, so they can be brought back. */
+export default function IgnoredDialog({ category, onClose, onUnignored }: { category: Category; onClose: () => void; onUnignored: (g: IgnoredGame) => void }) {
+  const noun = CATEGORY_META[category].noun;
   const [games, setGames] = useState<IgnoredGame[] | null>(null);
   const [query, setQuery] = useState("");
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
-    api.listIgnoredGames().then(setGames).catch((e) => setError(String(e)));
-  }, []);
+    api.listIgnoredGames(category).then(setGames).catch((e) => setError(String(e)));
+  }, [category]);
 
   async function restore(g: IgnoredGame) {
     try {
@@ -28,12 +29,12 @@ export default function IgnoredDialog({ onClose, onUnignored }: { onClose: () =>
   return (
     <div className="modal-backdrop" onMouseDown={onClose}>
       <div className="modal ignored-modal" onMouseDown={(e) => e.stopPropagation()}>
-        <h2>Ignored games</h2>
-        <input autoFocus placeholder="Search ignored games…" value={query} onChange={(e) => setQuery(e.target.value)} />
+        <h2>Ignored {noun}</h2>
+        <input autoFocus placeholder={`Search ignored ${noun}…`} value={query} onChange={(e) => setQuery(e.target.value)} />
         {error && <div className="error-banner"><span>{error}</span></div>}
         <div className="ignored-list">
           {games === null && !error && <p className="muted">Loading…</p>}
-          {games !== null && games.length === 0 && <p className="muted">No ignored games.</p>}
+          {games !== null && games.length === 0 && <p className="muted">No ignored {noun}.</p>}
           {games !== null && games.length > 0 && shown.length === 0 && <p className="muted">No matches.</p>}
           {shown.map((g) => (
             <div className="result-row" key={`${g.source}:${g.externalId}`}>

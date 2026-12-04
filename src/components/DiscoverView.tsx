@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, CATEGORY_META, DiscoverResult, Recommendation, Section, YearRange } from "../api";
+import { api, Category, CATEGORY_META, DiscoverResult, Recommendation, Section, YearRange } from "../api";
 import { useSeenTracker } from "../useSeenTracker";
 import { arrangePlatforms, inferPlatforms, matchesPlatforms } from "../platforms";
 import { usePromptRating } from "../ratePrompt";
@@ -26,7 +26,16 @@ function Subtitle({ developer, selected, platforms }: { developer: string | null
   );
 }
 
-export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: () => void; onOpen: (source: string, externalId: string) => void; addedKeys: Set<string> }) {
+interface Props {
+  category: Category;
+  onAdded: () => void;
+  onOpen: (source: string, externalId: string) => void;
+  addedKeys: Set<string>;
+}
+
+export default function DiscoverView({ category, onAdded, onOpen, addedKeys }: Props) {
+  const meta = CATEGORY_META[category];
+  const hasPlatforms = category === "game";
   const [result, setResult] = useState<DiscoverResult | null>(null);
   const [added, setAdded] = useState<Set<string>>(new Set());
   const [hidden, setHidden] = useState<Set<string>>(new Set());
@@ -53,7 +62,7 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
     setLoading(true);
     setError(null);
     try {
-      const r = await api.discoverGames(refresh);
+      const r = await api.discover(category, refresh);
       setResult(r);
     } catch (e) {
       setError(String(e));
@@ -65,11 +74,15 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
       queued.current = false;
       await load(false);
     }
-  }, []);
+  }, [category]);
 
   useEffect(() => { load(false); }, [load]);
 
   useEffect(() => {
+    if (!hasPlatforms) {
+      setPlatformsKnown(true);
+      return;
+    }
     (async () => {
       try {
         const saved = await api.getDiscoverPlatforms();
@@ -81,14 +94,14 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
         setPlatformsKnown(true);
       }
     })();
-  }, []);
+  }, [hasPlatforms]);
 
-  useEffect(() => { api.getDiscoverYears().then(setYears).catch((e) => setError(String(e))); }, []);
+  useEffect(() => { api.getDiscoverYears(category).then(setYears).catch((e) => setError(String(e))); }, [category]);
 
   async function saveYears(next: YearRange) {
     setYears(next);
     try {
-      await api.setDiscoverYears(next);
+      await api.setDiscoverYears(category, next);
       await load(false);
     } catch (e) {
       setError(String(e));
@@ -118,7 +131,7 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
     setAdding(key);
     setError(null);
     try {
-      promptRating(await api.addFromSearch("game", r.source, r.externalId, section));
+      promptRating(await api.addFromSearch(category, r.source, r.externalId, section));
       setAdded((prev) => new Set(prev).add(key));
       onAdded();
     } catch (e) {
@@ -133,9 +146,9 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
     const key = `${r.source}:${r.externalId}`;
     return !added.has(key) && !addedKeys.has(key) && !hidden.has(key);
   });
-  const items = available.filter((r) => matchesPlatforms(r.platforms, selected));
+  const items = hasPlatforms ? available.filter((r) => matchesPlatforms(r.platforms, selected)) : available;
   const visible = items.slice(0, SHOWN);
-  const sections = [...CATEGORY_META.game.sections].sort((a, b) => Number(b.key === "todo") - Number(a.key === "todo"));
+  const sections = [...meta.sections].sort((a, b) => Number(b.key === "todo") - Number(a.key === "todo"));
   const canRefresh = !loading && !!result && result.refreshIn <= 0;
   visible.forEach((r) => shown.current.set(`${r.source}:${r.externalId}`, r));
 
@@ -156,30 +169,12 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
     onSeen: reportSeen,
   });
 
-  async function forgetSeen() {
-    try {
-      await api.clearDiscoverSeen();
-      setResult((prev) => (prev ? { ...prev, cooldownCount: 0 } : prev));
-    } catch (e) {
-      setError(String(e));
-    }
-  }
-
   return (
     <div className="discover">
       <div className="discover-bar">
-        {platformsKnown && platforms !== null && <PlatformPicker selected={platforms} onChange={savePlatforms} />}
+        {hasPlatforms && platformsKnown && platforms !== null && <PlatformPicker selected={platforms} onChange={savePlatforms} />}
         {years && <YearRangeFilter value={years} onChange={saveYears} />}
         <div className="spacer" />
-        {result && result.cooldownCount > 0 && (
-          <button
-            className="btn small"
-            onClick={forgetSeen}
-            title={`${result.cooldownCount} games you have already seen are held back from new picks for a while. Click to forget what you have seen.`}
-          >
-            Seen ({result.cooldownCount})
-          </button>
-        )}
         {result && result.ignoredCount > 0 && (
           <button className="btn small" onClick={() => setShowIgnored(true)} title="View and restore ignored games">
             Ignored ({result.ignoredCount})
@@ -195,7 +190,7 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
         </button>
       </div>
 
-      {platformsKnown && platforms === null && result && result.generatedAt > 0 && (
+      {hasPlatforms && platformsKnown && platforms === null && result && result.generatedAt > 0 && (
         <div className="discover-banner">
           <div><strong>Which platforms do you play on?</strong> <span className="muted small">Games you can't play there are hidden. Older platforms can be added later from the Platforms menu.</span></div>
           <PlatformChips selected={draft} onChange={setDraft} />
@@ -217,11 +212,11 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
       {result && loading && <p className="muted">Refreshing recommendations…</p>}
 
       {result && result.generatedAt === 0 && !loading && (
-        <p className="empty">Add a few games to your library, ideally with ratings, and recommendations will appear here.</p>
+        <p className="empty">Add a few {meta.noun} to your library, ideally with ratings, and recommendations will appear here.</p>
       )}
       {result && result.generatedAt > 0 && items.length === 0 && !loading && (
         <p className="empty">
-          {available.length > 0
+          {available.length > 0 && hasPlatforms
             ? "No picks match your platforms. Add more platforms, or refresh picks later for a wider search."
             : years && (years.min != null || years.max != null)
               ? "No recommendations found for those release years. Try a wider range."
@@ -268,7 +263,7 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
                     {i === 0 && adding === key ? "Adding…" : `+ ${s.label}`}
                   </button>
                 ))}
-                <button className="link card-ignore" title="Never recommend this game again" onClick={(e) => { e.stopPropagation(); ignore(r); }}>Ignore</button>
+                <button className="link card-ignore" title={`Never recommend this ${meta.noun.replace(/s$/, "")} again`} onClick={(e) => { e.stopPropagation(); ignore(r); }}>Ignore</button>
               </div>
             </div>
           );
@@ -277,6 +272,7 @@ export default function DiscoverView({ onAdded, onOpen, addedKeys }: { onAdded: 
 
       {showIgnored && (
         <IgnoredDialog
+          category={category}
           onClose={() => setShowIgnored(false)}
           onUnignored={() => { setHidden(new Set()); load(false); }}
         />

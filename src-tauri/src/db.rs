@@ -537,11 +537,6 @@ pub fn list_seen(conn: &Connection, source: &str) -> AppResult<HashMap<i64, crat
         .collect())
 }
 
-pub fn clear_seen(conn: &Connection) -> AppResult<()> {
-    conn.execute("DELETE FROM discover_seen", [])?;
-    Ok(())
-}
-
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
     Ok(conn.query_row("SELECT value FROM settings WHERE key = ?1", [key], |r| r.get(0)).optional()?)
 }
@@ -1482,14 +1477,12 @@ mod seen_tests {
     }
 
     #[test]
-    fn old_history_is_forgotten_and_clearing_works() {
+    fn old_history_is_forgotten() {
         let c = conn();
         mark_seen(&c, 1, &[game("1")], 1_000).unwrap();
         mark_seen(&c, 2, &[game("2")], 1_000 + crate::discover::SEEN_FORGET_SECS + 1).unwrap();
         let s = list_seen(&c, "igdb").unwrap();
         assert!(!s.contains_key(&1) && s.contains_key(&2));
         assert!(list_seen(&c, "other").unwrap().is_empty());
-        clear_seen(&c).unwrap();
-        assert!(list_seen(&c, "igdb").unwrap().is_empty());
     }
 }

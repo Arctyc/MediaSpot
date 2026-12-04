@@ -152,3 +152,155 @@ pub async fn collection_movies(client: &Client, key: &str, collection_key: &str)
         })
         .collect())
 }
+
+/// TMDB movie genres. The ids are fixed by TMDB.
+const GENRES: [(i64, &str); 19] = [
+    (28, "Action"),
+    (12, "Adventure"),
+    (16, "Animation"),
+    (35, "Comedy"),
+    (80, "Crime"),
+    (99, "Documentary"),
+    (18, "Drama"),
+    (10751, "Family"),
+    (14, "Fantasy"),
+    (36, "History"),
+    (27, "Horror"),
+    (10402, "Music"),
+    (9648, "Mystery"),
+    (10749, "Romance"),
+    (878, "Science Fiction"),
+    (10770, "TV Movie"),
+    (53, "Thriller"),
+    (10752, "War"),
+    (37, "Western"),
+];
+
+pub fn genre_id(name: &str) -> Option<i64> {
+    GENRES.iter().find(|(_, n)| n.eq_ignore_ascii_case(name.trim())).map(|(id, _)| *id)
+}
+
+pub fn genre_name(id: i64) -> Option<&'static str> {
+    GENRES.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
+}
+
+/// A movie as TMDB lists it in recommendation and discover results.
+#[derive(Debug, Clone)]
+pub struct Listing {
+    pub id: i64,
+    pub title: String,
+    pub summary: Option<String>,
+    pub image_url: Option<String>,
+    /// Release date as "YYYY-MM-DD".
+    pub release_date: Option<String>,
+    pub genre_ids: Vec<i64>,
+    /// Average vote out of 10.
+    pub vote_average: f64,
+    pub vote_count: i64,
+}
+
+fn listings(v: &Value) -> Vec<Listing> {
+    v["results"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|r| {
+            Some(Listing {
+                id: r["id"].as_i64()?,
+                title: s(&r["title"])?,
+                summary: s(&r["overview"]),
+                image_url: s(&r["poster_path"]).map(|p| format!("{IMG}/w342{p}")),
+                release_date: s(&r["release_date"]),
+                genre_ids: r["genre_ids"].as_array().map(|a| a.iter().filter_map(|g| g.as_i64()).collect()).unwrap_or_default(),
+                vote_average: r["vote_average"].as_f64().unwrap_or(0.0),
+                vote_count: r["vote_count"].as_i64().unwrap_or(0),
+            })
+        })
+        .collect()
+}
+
+/// TMDB's recommendations for a movie, best first (one page).
+pub async fn recommendations(client: &Client, key: &str, id: i64) -> AppResult<Vec<Listing>> {
+    require(key)?;
+    let req = client.get(format!("{BASE}/movie/{id}/recommendations"));
+    let v: Value = check(authed(req, key).send().await?, "TMDB").await?.json().await?;
+    Ok(listings(&v))
+}
+
+/// How `discover` orders its results.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum DiscoverSort {
+    Popularity,
+    Rating,
+}
+
+/// Movies in any of the given genres, within an optional release date range ("YYYY-MM-DD" bounds).
+pub async fn discover(
+    client: &Client,
+    key: &str,
+    genres: &[i64],
+    from: Option<&str>,
+    until: Option<&str>,
+    sort: DiscoverSort,
+    page: usize,
+) -> AppResult<Vec<Listing>> {
+    require(key)?;
+    let mut query: Vec<(&str, String)> = vec![
+        ("include_adult", "false".into()),
+        ("include_video", "false".into()),
+        ("page", (page + 1).to_string()),
+    ];
+    match sort {
+        DiscoverSort::Popularity => {
+            query.push(("sort_by", "popularity.desc".into()));
+            query.push(("vote_count.gte", "200".into()));
+        }
+        DiscoverSort::Rating => {
+            query.push(("sort_by", "vote_average.desc".into()));
+            query.push(("vote_count.gte", "1500".into()));
+        }
+    }
+    if !genres.is_empty() {
+        query.push(("with_genres", genres.iter().map(|g| g.to_string()).collect::<Vec<_>>().join("|")));
+    }
+    if let Some(d) = from {
+        query.push(("primary_release_date.gte", d.to_string()));
+    }
+    if let Some(d) = until {
+        query.push(("primary_release_date.lte", d.to_string()));
+    }
+    let req = client.get(format!("{BASE}/discover/movie")).query(&query);
+    let v: Value = check(authed(req, key).send().await?, "TMDB").await?.json().await?;
+    Ok(listings(&v))
+}
+
+#[cfg(test)]
+mod discover_tests {
+    use super::*;
+
+    #[test]
+    fn genre_names_and_ids_round_trip() {
+        assert_eq!(genre_id("Science Fiction"), Some(878));
+        assert_eq!(genre_id(" drama "), Some(18));
+        assert_eq!(genre_id("Unknown"), None);
+        assert_eq!(genre_name(27), Some("Horror"));
+        assert!(GENRES.iter().all(|(id, n)| genre_id(n) == Some(*id)));
+    }
+
+    #[test]
+    fn parses_listings_and_skips_entries_without_a_title() {
+        let v = serde_json::json!({ "results": [
+            { "id": 1, "title": "A", "overview": "x", "poster_path": "/p.jpg", "release_date": "2020-05-01",
+              "genre_ids": [28, 12], "vote_average": 7.5, "vote_count": 900 },
+            { "id": 2, "title": "", "overview": "", "poster_path": null, "release_date": "", "genre_ids": [] },
+            { "id": 3, "title": "C", "poster_path": null, "release_date": "", "genre_ids": [] }
+        ]});
+        let l = listings(&v);
+        assert_eq!(l.len(), 2);
+        assert_eq!(l[0].genre_ids, vec![28, 12]);
+        assert_eq!(l[0].image_url.as_deref(), Some("https://image.tmdb.org/t/p/w342/p.jpg"));
+        assert_eq!(l[0].vote_count, 900);
+        assert_eq!(l[1].id, 3);
+        assert!(l[1].release_date.is_none() && l[1].image_url.is_none());
+    }
+}
