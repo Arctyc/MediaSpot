@@ -502,6 +502,11 @@ pub fn delete_series(state: State<'_, AppState>, category: String, series_id: i6
 pub fn set_series_read(state: State<'_, AppState>, category: String, series_id: i64, read: bool) -> AppResult<SeriesSummary> {
     state.with_db(|c| {
         let section = if read { "done" } else { "active" };
+        if category == "tv" && read {
+            for show in db::series_books(c, &category, series_id)? {
+                db::set_watched_bulk(c, show.id, None, true)?;
+            }
+        }
         db::set_series_section(c, &category, series_id, section)?;
         Ok(db::get_series(c, &category, series_id)?.series)
     })

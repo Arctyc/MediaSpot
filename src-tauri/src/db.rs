@@ -12,7 +12,7 @@ use crate::models::{
     Settings, TvProgress,
 };
 
-const SCHEMA_VERSION: i64 = 6;
+const SCHEMA_VERSION: i64 = 7;
 
 /// Static description of one category's table.
 pub struct CategoryDef {
@@ -42,10 +42,11 @@ static TV: CategoryDef = CategoryDef {
     key: "tv",
     table: "shows",
     date_col: "completed_at",
-    sections: &["active", "done"],
+    sections: &["active", "todo", "done"],
     has_status: true,
-    series_table: None,
-    extra_cols: "status TEXT, completed_at TEXT",
+    series_table: Some("show_series"),
+    extra_cols: "status TEXT, series_id INTEGER REFERENCES show_series (id) ON DELETE SET NULL, \
+                 series_position REAL, completed_at TEXT",
 };
 
 static BOOK: CategoryDef = CategoryDef {
@@ -228,7 +229,7 @@ pub fn open(path: &Path) -> AppResult<Connection> {
         migrate_legacy(&conn)?;
         normalize = true;
     } else if (3..SCHEMA_VERSION).contains(&version) {
-        backup_before_migration(path, if version < 5 { "v5" } else { "v6" })?;
+        backup_before_migration(path, if version < 5 { "v5" } else if version < 6 { "v6" } else { "v7" })?;
         if version == 3 {
             migrate_v3_to_v4(&conn)?;
             normalize = true;
@@ -236,7 +237,10 @@ pub fn open(path: &Path) -> AppResult<Connection> {
         if version < 5 {
             migrate_v4_to_v5(&conn)?;
         }
-        migrate_v5_to_v6(&conn)?;
+        if version < 6 {
+            migrate_v5_to_v6(&conn)?;
+        }
+        migrate_v6_to_v7(&conn)?;
     }
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(&schema_sql())?;
@@ -356,7 +360,38 @@ fn migrate_v5_to_v6(conn: &Connection) -> AppResult<()> {
             conn.execute_batch(ddl)?;
         }
     }
-    conn.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))?;
+    conn.execute_batch("PRAGMA user_version = 6;")?;
+    Ok(())
+}
+
+/// Rebuilds `shows` so its section check allows "todo", and adds series support.
+fn migrate_v6_to_v7(conn: &Connection) -> AppResult<()> {
+    if has_column(conn, "shows", "series_id")? {
+        return Ok(());
+    }
+    conn.execute_batch(&series_table_sql("show_series"))?;
+    conn.execute_batch("PRAGMA foreign_keys = OFF;")?;
+    let result = run_shows_rebuild(conn);
+    conn.execute_batch("PRAGMA foreign_keys = ON;")?;
+    result
+}
+
+fn run_shows_rebuild(conn: &Connection) -> AppResult<()> {
+    let tx = conn.unchecked_transaction()?;
+    tx.execute_batch(&item_table_sql(&TV, "shows_v7"))?;
+    tx.execute_batch(&format!(
+        "INSERT INTO shows_v7 (id, {COMMON_COLS}, status, completed_at)
+         SELECT id, {COMMON_COLS}, status, completed_at FROM shows;"
+    ))?;
+    if count(&tx, "SELECT COUNT(*) FROM shows")? != count(&tx, "SELECT COUNT(*) FROM shows_v7")? {
+        return Err(AppError::Msg("Migration check failed for shows".into()));
+    }
+    tx.execute_batch("DROP TABLE shows; ALTER TABLE shows_v7 RENAME TO shows;")?;
+    if count(&tx, "SELECT COUNT(*) FROM pragma_foreign_key_check")? > 0 {
+        return Err(AppError::Msg("Migration check failed: foreign key violations".into()));
+    }
+    tx.execute_batch("PRAGMA user_version = 7;")?;
+    tx.commit()?;
     Ok(())
 }
 
@@ -1363,6 +1398,10 @@ pub fn add_manual_episodes(conn: &Connection, item_id: i64, season: i64, count: 
 pub fn auto_tv_section(conn: &Connection, item_id: i64, allow_reopen: bool) -> AppResult<()> {
     let item = get_item(conn, "tv", item_id)?;
     let Some(p) = item.tv.as_ref() else { return Ok(()) };
+    if item.section == "todo" && p.watched_aired > 0 {
+        set_section(conn, "tv", item_id, "active")?;
+        return auto_tv_section(conn, item_id, allow_reopen);
+    }
     if item.section == "active" && p.fully_complete {
         set_section(conn, "tv", item_id, "done")?;
     } else if item.section == "done" && allow_reopen && !p.fully_complete {

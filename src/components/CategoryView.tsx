@@ -258,7 +258,9 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
           <div className="muted small subtabs-hint">
             {category === "game" || category === "movie"
               ? `Series are detected from ${category === "game" ? "IGDB" : "TMDB"} collections. Use a card's ⋯ menu to group manually.`
-              : "Series are detected from Hardcover data and similar titles. Use a card's ⋯ menu to group manually."}
+              : category === "tv"
+                ? "Series are detected from shared franchise titles. Use a card's ⋯ menu to group manually."
+                : "Series are detected from Hardcover data and similar titles. Use a card's ⋯ menu to group manually."}
           </div>
         )}
       </header>

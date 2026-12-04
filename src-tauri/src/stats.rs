@@ -58,7 +58,7 @@ struct Words {
 fn words(category: &str) -> Words {
     match category {
         "movie" => Words { done_verb: "Watched", sections: &[("active", "To-Watch"), ("done", "Watched")] },
-        "tv" => Words { done_verb: "Completed", sections: &[("active", "Watching"), ("done", "Completed")] },
+        "tv" => Words { done_verb: "Completed", sections: &[("active", "Watching"), ("todo", "To-Watch"), ("done", "Completed")] },
         "book" => Words { done_verb: "Read", sections: &[("active", "Reading"), ("todo", "To-Read"), ("done", "Read")] },
         _ => Words { done_verb: "Played", sections: &[("active", "Playing"), ("todo", "To-Play"), ("done", "Played")] },
     }

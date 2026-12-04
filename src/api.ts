@@ -228,7 +228,7 @@ export const CATEGORY_META: Record<
   }
 > = {
   movie: { label: "Movies", noun: "movies", icon: "🎬", provider: "TMDB", sections: [{ key: "active", label: "To-Watch" }, { key: "done", label: "Watched" }], doneDateLabel: "Watched on", subtitleHint: "e.g. 2014 · Christopher Nolan" },
-  tv: { label: "TV Shows", noun: "shows", icon: "📺", provider: "TVMaze", sections: [{ key: "active", label: "Watching" }, { key: "done", label: "Completed" }], doneDateLabel: "Completed on", subtitleHint: "e.g. HBO · 2011–2019" },
+  tv: { label: "TV Shows", noun: "shows", icon: "📺", provider: "TVMaze", sections: [{ key: "active", label: "Watching" }, { key: "todo", label: "To-Watch" }, { key: "done", label: "Completed" }], doneDateLabel: "Completed on", subtitleHint: "e.g. HBO · 2011–2019" },
   book: { label: "Books", noun: "books", icon: "📚", provider: "Hardcover", sections: [{ key: "active", label: "Reading" }, { key: "todo", label: "To-Read" }, { key: "done", label: "Completed" }], doneDateLabel: "Read on", subtitleHint: "Author(s)" },
   game: { label: "Video Games", noun: "games", icon: "🎮", provider: "IGDB", sections: [{ key: "active", label: "Playing" }, { key: "todo", label: "To-Play" }, { key: "done", label: "Played" }], doneDateLabel: "Played on", subtitleHint: "e.g. Nintendo · Switch" },
 };
@@ -257,6 +257,12 @@ const SERIES_TERMS: Partial<Record<Category, SeriesTerms>> = {
     sections: [{ key: "todo", label: "To-Play" }, { key: "active", label: "Playing" }, { key: "done", label: "Played" }],
     done: "Played", notDone: "Not played", progress: "played", allDone: "All played",
     markDone: "Mark as played", markNotDone: "Mark as not played",
+  },
+  tv: {
+    unit: "show",
+    sections: [{ key: "todo", label: "To-Watch" }, { key: "active", label: "Watching" }, { key: "done", label: "Completed" }],
+    done: "Watched", notDone: "Unwatched", progress: "watched", allDone: "All watched",
+    markDone: "Mark as watched", markNotDone: "Mark as unwatched",
   },
   movie: {
     unit: "movie",
