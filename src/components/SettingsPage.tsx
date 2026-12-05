@@ -100,9 +100,8 @@ export default function SettingsPage({ onSaved }: Props) {
               checked={settings.seriesHoverPreview}
               onChange={(e) => update({ seriesHoverPreview: e.target.checked })}
             />
-            <span>Enable series hover preview</span>
+            <span>Enable series sliding art on hover</span>
           </label>
-          <span className="muted small">Hovering the cards peeking out of a series stack slides them into view.</span>
           <label className="check-row">
             <input
               type="checkbox"
@@ -111,9 +110,6 @@ export default function SettingsPage({ onSaved }: Props) {
             />
             <span>Ask for a rating when finishing something</span>
           </label>
-          <span className="muted small">
-            Display a prompt to rate unrated completed items.
-          </span>
           <div className="setting-field">
             <span className="setting-label">Startup behavior</span>
             <label className="check-row">

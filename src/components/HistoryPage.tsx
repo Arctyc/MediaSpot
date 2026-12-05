@@ -114,7 +114,6 @@ export default function HistoryPage({ entryId, reloadKey, onOpenEntry, onOpenIte
           <div className="spacer" />
           {entries && entries.length > 0 && <button className="btn small danger" onClick={clearAll}>Clear history</button>}
         </div>
-        <div className="muted small">Changes detected when entries are refreshed.</div>
       </header>
       {error && <div className="error-banner"><span>{error}</span></div>}
       {!entries && !error && <p className="muted">Loading…</p>}
