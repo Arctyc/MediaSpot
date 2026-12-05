@@ -9,11 +9,12 @@ Search for something, add it to your library, and MediaSpot fills in the cover a
 
 ## Features
 
-- **Four categories:** Movies, TV Shows, Books and Video Games, each with its own sections (for example, in books: To-Read / Reading / Completed).
-- **Drag and drop** cards to reorder them or move them between sections.
-- **TV tracking:** mark episodes as watched, see what to watch next, and see upcoming episodes.
-- **Series:** Books, games and movies that belong together are grouped into series stacks, with a series page showing every entry and its status. You can also create custom collections.
-- **Ratings:** Give each movie, show, book, or game a 1-10 star rating. Used to aid in discovery recommendations where applicable.
+- **Four categories:** Movies, TV Shows, Books and Video Games. Track current, completed, and upcoming media.
+- **TV tracking:** Mark episodes as watched, see what to watch next, and track upcoming episodes.
+- **Collections:** Media that belong together are automatically grouped into collections, with a collection page showing every entry and its status. You can also create custom collections.
+- **Ratings:** Give each movie, show, book, or game a 1-10 star rating.
+- **Discovery:** Your ratings and library contents influence a discovery feed for movies, tv, and video games. Books potentially coming later.
+- **Stats:** See various insights on your preferences and habits.
 
 
 ## API keys
