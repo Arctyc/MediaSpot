@@ -304,3 +304,52 @@ mod discover_tests {
         assert!(l[1].release_date.is_none() && l[1].image_url.is_none());
     }
 }
+
+/// TMDB id of the TV show with the given IMDb or TheTVDB id.
+pub async fn find_tv(client: &Client, key: &str, imdb: Option<&str>, tvdb: Option<i64>) -> AppResult<Option<i64>> {
+    require(key)?;
+    let lookups = [imdb.map(|i| (i.to_string(), "imdb_id")), tvdb.map(|t| (t.to_string(), "tvdb_id"))];
+    for (id, source) in lookups.into_iter().flatten() {
+        let req = client.get(format!("{BASE}/find/{id}")).query(&[("external_source", source)]);
+        let v: Value = check(authed(req, key).send().await?, "TMDB").await?.json().await?;
+        if let Some(found) = v["tv_results"].as_array().and_then(|a| a.first()).and_then(|r| r["id"].as_i64()) {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}
+
+/// Best YouTube video id for a title, preferring official trailers, then trailers, then teasers.
+fn pick_video(v: &Value) -> Option<String> {
+    let videos = v["results"].as_array()?;
+    let youtube = |x: &&Value| x["site"].as_str() == Some("YouTube") && x["key"].as_str().is_some();
+    let rank = |x: &Value| match (x["type"].as_str(), x["official"].as_bool().unwrap_or(false)) {
+        (Some("Trailer"), true) => 0,
+        (Some("Trailer"), false) => 1,
+        (Some("Teaser"), true) => 2,
+        (Some("Teaser"), false) => 3,
+        _ => 4,
+    };
+    videos
+        .iter()
+        .filter(youtube)
+        .filter(|x| rank(x) < 4)
+        .min_by_key(|x| rank(x))
+        .and_then(|x| s(&x["key"]))
+}
+
+/// YouTube id of a movie's or show's trailer. `kind` is "movie" or "tv".
+pub async fn trailer(client: &Client, key: &str, kind: &str, id: &str) -> AppResult<Option<String>> {
+    require(key)?;
+    for language in [Some("en"), None] {
+        let mut req = client.get(format!("{BASE}/{kind}/{}/videos", id.trim()));
+        if let Some(l) = language {
+            req = req.query(&[("include_video_language", format!("{l},null"))]);
+        }
+        let v: Value = check(authed(req, key).send().await?, "TMDB").await?.json().await?;
+        if let Some(found) = pick_video(&v) {
+            return Ok(Some(found));
+        }
+    }
+    Ok(None)
+}

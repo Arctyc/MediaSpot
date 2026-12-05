@@ -803,6 +803,23 @@ pub fn update_item_data(conn: &Connection, category: &str, id: i64, d: &ItemData
     set_specifics(conn, def, id, d)
 }
 
+/// Sets one key of an item's `extra` without touching its other data or timestamps.
+pub fn set_extra_field(conn: &Connection, category: &str, id: i64, key: &str, value: Value) -> AppResult<()> {
+    let def = category_def(category)?;
+    let table = def.table;
+    let raw: Option<String> = conn
+        .query_row(&format!("SELECT extra FROM {table} WHERE id = ?1"), [id], |r| r.get(0))
+        .optional()?
+        .ok_or_else(not_found)?;
+    let mut extra: Value = raw.and_then(|r| serde_json::from_str(&r).ok()).unwrap_or_else(|| serde_json::json!({}));
+    if !extra.is_object() {
+        extra = serde_json::json!({});
+    }
+    extra[key] = value;
+    conn.execute(&format!("UPDATE {table} SET extra = ?1 WHERE id = ?2"), params![extra.to_string(), id])?;
+    Ok(())
+}
+
 /// An order value above every item and series of a category.
 fn top_order(conn: &Connection, def: &CategoryDef) -> AppResult<i64> {
     let series = def.series_table.unwrap_or(def.table);

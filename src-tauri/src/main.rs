@@ -71,6 +71,7 @@ fn main() {
             commands::save_settings,
             commands::list_library,
             commands::get_item,
+            commands::get_trailer,
             commands::search,
             commands::add_from_search,
             commands::add_manual,

@@ -46,7 +46,10 @@ async fn refresh_one(app: &AppHandle, state: &AppState, category: &str, id: i64)
     let Some(ext) = item.external_id.clone().filter(|_| item.source != "manual") else {
         return err("Manually created items have no online source to refresh from.");
     };
-    let data = fetch_details(state, &item.category, &item.source, &ext).await?;
+    let mut data = fetch_details(state, &item.category, &item.source, &ext).await?;
+    if let (Some(t), Some(extra)) = (item.extra.get("trailer"), data.extra.as_object_mut()) {
+        extra.insert("trailer".into(), t.clone());
+    }
     let has_status = db::category_def(&item.category)?.has_status;
     let (updated, entry) = state.with_db(|c| {
         let before_eps = if data.episodes.is_some() { history::stored_episodes(c, id)? } else { Vec::new() };
@@ -171,6 +174,44 @@ pub fn list_library(state: State<'_, AppState>, category: String) -> AppResult<L
 #[tauri::command]
 pub fn get_item(state: State<'_, AppState>, category: String, id: i64) -> AppResult<Item> {
     state.with_db(|c| db::get_item(c, &category, id))
+}
+
+/// A stored trailer lookup: `Some(Some(id))` for a trailer, `Some(None)` for a recent miss.
+fn cached_trailer(extra: &serde_json::Value) -> Option<Option<String>> {
+    let t = extra.get("trailer")?;
+    if let Some(key) = t["key"].as_str().filter(|k| !k.is_empty()) {
+        return Some(Some(key.to_string()));
+    }
+    let checked = DateTime::parse_from_rfc3339(t["checked"].as_str()?).ok()?;
+    (Utc::now() - checked.with_timezone(&Utc) < ChronoDuration::days(7)).then_some(None)
+}
+
+/// YouTube link to the trailer of a movie or show, looked up on TMDB and remembered.
+#[tauri::command]
+pub async fn get_trailer(state: State<'_, AppState>, category: String, id: i64) -> AppResult<Option<String>> {
+    let item = state.with_db(|c| db::get_item(c, &category, id))?;
+    let link = |key: String| format!("https://www.youtube.com/watch?v={key}");
+    if let Some(cached) = cached_trailer(&item.extra) {
+        return Ok(cached.map(link));
+    }
+    let tmdb_key = state.with_db(db::load_settings)?.tmdb_key;
+    let Some(ext) = item.external_id.clone().filter(|_| !tmdb_key.trim().is_empty()) else {
+        return Ok(None);
+    };
+    let found = match (category.as_str(), item.source.as_str()) {
+        ("movie", "tmdb") => tmdb::trailer(&state.http, &tmdb_key, "movie", &ext).await?,
+        ("tv", "tvmaze") => {
+            let (imdb, tvdb) = tvmaze::external_ids(&state.http, &ext).await?;
+            match tmdb::find_tv(&state.http, &tmdb_key, imdb.as_deref(), tvdb).await? {
+                Some(tv_id) => tmdb::trailer(&state.http, &tmdb_key, "tv", &tv_id.to_string()).await?,
+                None => None,
+            }
+        }
+        _ => return Ok(None),
+    };
+    let stored = serde_json::json!({ "key": found, "checked": db::now_str() });
+    state.with_db(|c| db::set_extra_field(c, &category, id, "trailer", stored))?;
+    Ok(found.map(link))
 }
 
 #[tauri::command]

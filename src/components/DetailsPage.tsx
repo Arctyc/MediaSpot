@@ -39,6 +39,8 @@ export default function DetailsPage({ id, category, reloadKey, onBack, onOpenSer
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  // undefined while looking up, null when the title has no trailer
+  const [trailer, setTrailer] = useState<string | null | undefined>(undefined);
   const promptRating = usePromptRating();
 
   const loadEpisodes = useCallback(async () => {
@@ -56,6 +58,18 @@ export default function DetailsPage({ id, category, reloadKey, onBack, onOpenSer
   }, [id, category, loadEpisodes]);
 
   useEffect(() => { load(); }, [load, reloadKey]);
+
+  const hasTrailer = category === "movie" || category === "tv";
+  useEffect(() => {
+    if (!hasTrailer) return;
+    let cancelled = false;
+    setTrailer(undefined);
+    api.getTrailer(category, id).then(
+      (url) => { if (!cancelled) setTrailer(url); },
+      () => { if (!cancelled) setTrailer(null); },
+    );
+    return () => { cancelled = true; };
+  }, [category, id, hasTrailer]);
 
   useEffect(() => {
     if (!notice) return;
@@ -149,7 +163,19 @@ export default function DetailsPage({ id, category, reloadKey, onBack, onOpenSer
       {notice && <div className="notice">{notice}</div>}
 
       <div className="details-top">
-        <div className="details-art"><Art src={item.imageUrl} title={item.title} /></div>
+        <div className="details-side">
+          <div className="details-art"><Art src={item.imageUrl} title={item.title} /></div>
+          {hasTrailer && (
+            <button
+              className="btn trailer-btn"
+              disabled={!trailer}
+              title={trailer ? "Open the trailer on YouTube" : trailer === undefined ? "Looking for a trailer" : "No trailer found"}
+              onClick={() => trailer && open(trailer)}
+            >
+              {trailer === undefined ? "…" : trailer ? "▶ Watch Trailer" : "No Trailer"}
+            </button>
+          )}
+        </div>
         <div className="details-info">
           <div className="details-kicker">
             {meta.label} · <span className={`pill ${item.section}`}>{sectionLabel(item.section)}</span>

@@ -128,3 +128,9 @@ pub async fn details(client: &Client, id: &str) -> AppResult<ItemData> {
         episodes: Some(episodes),
     })
 }
+
+/// The IMDb and TheTVDB ids TVMaze lists for a show.
+pub async fn external_ids(client: &Client, id: &str) -> AppResult<(Option<String>, Option<i64>)> {
+    let v = get_json(client, &format!("{BASE}/shows/{}", id.trim()), &[]).await?;
+    Ok((s(&v["externals"]["imdb"]), v["externals"]["thetvdb"].as_i64()))
+}

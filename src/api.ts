@@ -286,6 +286,7 @@ export const api = {
 
   listLibrary: (category: Category) => invoke<LibraryData>("list_library", { category }),
   getItem: (category: Category, id: number) => invoke<Item>("get_item", { category, id }),
+  getTrailer: (category: Category, id: number) => invoke<string | null>("get_trailer", { category, id }),
   search: (category: Category, query: string) => invoke<SearchResult[]>("search", { category, query }),
   addFromSearch: (category: Category, source: string, externalId: string, section: Section, seriesId: number | null = null) =>
     invoke<Item>("add_from_search", { category, source, externalId, section, seriesId }),
