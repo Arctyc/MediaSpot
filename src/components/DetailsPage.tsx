@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { api, Category, CATEGORY_META, Episode, hasSeries, Item, Section, sectionLabel as labelFor } from "../api";
-import { displaySubtitle, factLabel, fmtDate, fmtDateTime } from "../utils";
+import { displaySubtitle, factLabel, fmtDate, fmtDateTime, parseDate } from "../utils";
 import { usePromptRating } from "../ratePrompt";
 import Art from "./Art";
 import StarRating from "./StarRating";
@@ -39,6 +39,7 @@ export default function DetailsPage({ id, category, reloadKey, onBack, onOpenSer
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState(false);
+  const [editingDate, setEditingDate] = useState<string | null>(null);
   // undefined while looking up, null when the title has no trailer
   const [trailer, setTrailer] = useState<string | null | undefined>(undefined);
   const promptRating = usePromptRating();
@@ -110,6 +111,19 @@ export default function DetailsPage({ id, category, reloadKey, onBack, onOpenSer
 
   async function rate(r: number) {
     try { setItem(await api.setRating(category, id, r)); } catch (e) { setError(String(e)); }
+  }
+
+  async function saveDate() {
+    if (!editingDate) return;
+    try {
+      setItem(await api.setDoneDate(category, id, editingDate));
+      setEditingDate(null);
+    } catch (e) { setError(String(e)); }
+  }
+
+  function startEditDate() {
+    const d = parseDate(item?.completedAt);
+    if (d) setEditingDate(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`);
   }
 
   async function refresh() {
@@ -241,10 +255,38 @@ export default function DetailsPage({ id, category, reloadKey, onBack, onOpenSer
               <button className="btn danger" onClick={() => setConfirmRemove(true)}>Remove</button>
             )}
           </div>
-          {item.section === "done" && item.completedAt && (
-            <div className="muted small">{meta.doneDateLabel} {fmtDate(item.completedAt)}</div>
+          {((item.section === "done" && item.completedAt) || item.lastRefreshed) && (
+            <div className="muted small meta-line">
+              {item.section === "done" && item.completedAt && (
+                editingDate !== null ? (
+                  <span className="date-edit-row">
+                    {meta.doneDateLabel}
+                    <input
+                      className="date-input"
+                      type="date"
+                      autoFocus
+                      value={editingDate}
+                      max={new Date().toLocaleDateString("en-CA")}
+                      onChange={(e) => setEditingDate(e.target.value)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") saveDate();
+                        if (e.key === "Escape") setEditingDate(null);
+                      }}
+                    />
+                    <button className="link" disabled={!editingDate} onClick={saveDate}>Save</button>
+                    <button className="link" onClick={() => setEditingDate(null)}>Cancel</button>
+                  </span>
+                ) : (
+                  <span>
+                    {meta.doneDateLabel} {fmtDate(item.completedAt)}
+                    <button className="date-edit" title={`Edit date`} aria-label="Edit date" onClick={startEditDate}>✎</button>
+                  </span>
+                )
+              )}
+              {item.section === "done" && item.completedAt && item.lastRefreshed && <span>·</span>}
+              {item.lastRefreshed && <span>Refreshed {fmtDateTime(item.lastRefreshed)}</span>}
+            </div>
           )}
-          {item.lastRefreshed && <div className="muted small">Last refreshed {fmtDateTime(item.lastRefreshed)}</div>}
         </div>
       </div>
 

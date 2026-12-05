@@ -275,7 +275,6 @@ fn common(category: &str, items: &[&Item], today: NaiveDate) -> (Vec<StatGroup>,
     let added_recent = items.iter().filter(|i| added(i).map_or(false, |d| d >= thirty && d <= today)).count();
     let done_this_year = finished.iter().filter(|i| completed(i).map_or(false, |d| d.year() == today.year())).count();
     let done_recent = finished.iter().filter(|i| completed(i).map_or(false, |d| d >= thirty && d <= today)).count();
-    let oldest = items.iter().filter_map(|i| added(i).map(|d| (d, *i))).min_by_key(|(d, i)| (*d, i.id));
     let latest = finished.iter().filter_map(|i| completed(i).map(|d| (d, *i))).max_by_key(|(d, i)| (*d, i.id));
     let busiest = top_counts(finished.iter().filter_map(|i| completed(i)).map(|d| month_label(month_key(d)))).into_iter().next();
     let days_to_finish: Vec<f64> = finished
@@ -293,7 +292,6 @@ fn common(category: &str, items: &[&Item], today: NaiveDate) -> (Vec<StatGroup>,
     lib.push(Some(stat("Added in the last 30 days", added_recent.to_string(), None)));
     lib.push(Some(stat(&format!("{} in {}", w.done_verb, today.year()), done_this_year.to_string(), None)));
     lib.push(Some(stat(&format!("{} in the last 30 days", w.done_verb), done_recent.to_string(), None)));
-    lib.push(oldest.map(|(d, i)| stat("Longest in library", i.title.clone(), Some(format!("added {d}")))));
     lib.push(latest.map(|(d, i)| stat(&format!("Most recently {}", w.done_verb.to_lowercase()), i.title.clone(), Some(d.to_string()))));
     lib.push(busiest.map(|(m, n)| stat("Busiest month", m, Some(plural(n, "finish", "finishes")))));
     lib.push((days_to_finish.len() >= 3).then(|| {

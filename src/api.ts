@@ -308,6 +308,7 @@ export const api = {
   moveEntry: (category: Category, dragged: EntryRef, section: Section, target: EntryRef | null) =>
     invoke<void>("move_entry", { category, dragged, section, target }),
   setRating: (category: Category, id: number, rating: number) => invoke<Item>("set_rating", { category, id, rating }),
+  setDoneDate: (category: Category, id: number, date: string) => invoke<Item>("set_done_date", { category, id, date }),
   refreshItem: (category: Category, id: number) => invoke<Item>("refresh_item", { category, id }),
 
   // series (books and games)

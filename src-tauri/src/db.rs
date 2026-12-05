@@ -904,6 +904,20 @@ fn place_item(conn: &Connection, def: &CategoryDef, id: i64, section: &str, plac
 }
 
 /// Moves an item to the top of another section. No-op when already there.
+/// Sets the date an item was finished, stored as noon UTC so every timezone shows the same day.
+pub fn set_done_date(conn: &Connection, category: &str, id: i64, date: NaiveDate) -> AppResult<()> {
+    let def = category_def(category)?;
+    let stamp = format!("{}T12:00:00+00:00", date.format("%Y-%m-%d"));
+    let changed = conn.execute(
+        &format!("UPDATE {} SET {} = ?1 WHERE id = ?2 AND section = 'done'", def.table, def.date_col),
+        params![stamp, id],
+    )?;
+    if changed == 0 {
+        return Err(AppError::Msg("Only finished items have a date".into()));
+    }
+    Ok(())
+}
+
 pub fn set_section(conn: &Connection, category: &str, id: i64, section: &str) -> AppResult<()> {
     let def = category_def(category)?;
     check_section(def, section)?;

@@ -79,6 +79,7 @@ fn main() {
             commands::set_section,
             commands::move_entry,
             commands::set_rating,
+            commands::set_done_date,
             commands::refresh_item,
             commands::get_episodes,
             commands::set_episode_watched,

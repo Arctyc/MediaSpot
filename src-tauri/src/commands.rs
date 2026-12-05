@@ -1,4 +1,4 @@
-use chrono::{DateTime, Duration as ChronoDuration, Local, Utc};
+use chrono::{DateTime, Duration as ChronoDuration, Local, NaiveDate, Utc};
 use tauri::{AppHandle, Emitter, State};
 
 use crate::api::{self, hardcover, igdb, tmdb, tvmaze};
@@ -343,6 +343,17 @@ pub fn set_rating(state: State<'_, AppState>, category: String, id: i64, rating:
     let rating = rating.clamp(0, 10);
     state.with_db(|c| {
         db::set_rating(c, &category, id, rating)?;
+        db::get_item(c, &category, id)
+    })
+}
+
+#[tauri::command]
+pub fn set_done_date(state: State<'_, AppState>, category: String, id: i64, date: String) -> AppResult<Item> {
+    let Ok(date) = NaiveDate::parse_from_str(&date, "%Y-%m-%d") else {
+        return err("Invalid date.");
+    };
+    state.with_db(|c| {
+        db::set_done_date(c, &category, id, date)?;
         db::get_item(c, &category, id)
     })
 }
