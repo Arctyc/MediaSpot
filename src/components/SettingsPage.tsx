@@ -3,9 +3,9 @@ import { api, AppInfo, Category, CATEGORY_META, Settings } from "../api";
 
 const FIELDS: { key: Exclude<keyof Settings, "seriesHoverPreview" | "ratingPrompt" | "startupCategory" | "igdbRegion">; label: string; help: string; secret: boolean }[] = [
   { key: "tmdbKey", label: "TMDB API Key or Read Access Token", help: "themoviedb.org → Settings → API", secret: true },
+  { key: "hardcoverToken", label: "Hardcover API Token", help: "hardcover.app/account/api", secret: true },
   { key: "igdbClientId", label: "IGDB (Twitch) Client ID", help: "dev.twitch.tv/console/apps → your app", secret: false },
   { key: "igdbClientSecret", label: "IGDB (Twitch) Client Secret", help: "dev.twitch.tv/console/apps → New Secret", secret: true },
-  { key: "hardcoverToken", label: "Hardcover API Token", help: "hardcover.app/account/api", secret: true },
 ];
 
 const REGIONS: { key: string; label: string }[] = [
@@ -110,6 +110,17 @@ export default function SettingsPage({ onSaved }: Props) {
             />
             <span>Ask for a rating when finishing something</span>
           </label>
+          <label className="setting-field">
+            <span className="setting-label">Game release region</span>
+            <div className="setting-input">
+              <select
+                value={settings.igdbRegion || "na"}
+                onChange={(e) => update({ igdbRegion: e.target.value })}
+              >
+                {REGIONS.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
+              </select>
+            </div>
+          </label>
           <div className="setting-field">
             <span className="setting-label">Startup behavior</span>
             <label className="check-row">
@@ -167,21 +178,6 @@ export default function SettingsPage({ onSaved }: Props) {
               <span className="muted small">{f.help}</span>
             </label>
           ))}
-          <label className="setting-field">
-            <span className="setting-label">Game release region</span>
-            <div className="setting-input">
-              <select
-                value={settings.igdbRegion || "na"}
-                onChange={(e) => update({ igdbRegion: e.target.value })}
-              >
-                {REGIONS.map((r) => <option key={r.key} value={r.key}>{r.label}</option>)}
-              </select>
-            </div>
-            <span className="muted small">
-              Release dates for games come from this region, then worldwide. Detected from your system language
-              on first launch. Refresh a game to apply a change.
-            </span>
-          </label>
         </div>
         </>
       )}
