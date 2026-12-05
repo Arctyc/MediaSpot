@@ -28,12 +28,12 @@ MediaSpot pulls its data from free third-party services. Some need a key or toke
 | Books | [Hardcover](https://hardcover.app/) | API token | [hardcover.app/account/api](https://hardcover.app/account/api) |
 | Video Games | [IGDB](https://www.igdb.com/) (via Twitch) | Client ID and Client Secret | [dev.twitch.tv/console/apps](https://dev.twitch.tv/console/apps) |
 
-A category without its credentials can't search or fetch details, but the rest of the app keeps working, and you can still add entries manually.
+A category without its credentials can't search or fetch details, but you can add entries manually if you'd like.
 
 ### Getting each key
 
-- **TMDB:** create a free account, then open Settings → API and request an API key. Either the API key or the Read Access Token works.
-- **Hardcover:** create a free account and copy your token from the API page of your account settings.
+- **TMDB:** Create a free account, then open Settings → API and request an API key. Either the API key or the Read Access Token works.
+- **Hardcover:** Create a free account and copy your token from the API page of your account settings.
 - **IGDB:** IGDB is run by Twitch. Log in at the [Twitch developer console](https://dev.twitch.tv/console/apps) (two-factor authentication must be enabled on your Twitch account), register a new application with any name, set the OAuth redirect URL to `http://localhost` and the category to "Application Integration", then copy the **Client ID** and generate a **Client Secret**.
 
 ## Data sources
