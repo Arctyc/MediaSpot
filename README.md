@@ -13,7 +13,7 @@ Search for something, add it to your library, and MediaSpot fills in the cover a
 - **TV tracking:** Mark episodes as watched, see what to watch next, and track upcoming episodes.
 - **Collections:** Media that belong together are automatically grouped into collections, with a collection page showing every entry and its status. You can also create custom collections.
 - **Ratings:** Give each movie, show, book, or game a 1-10 star rating.
-- **Discovery:** Your ratings and library contents influence a discovery feed for movies, tv, and video games. Books potentially coming later.
+- **Discovery:** Your ratings and library contents influence a discovery feed for movies, TV, and video games. Books potentially coming later.
 - **Stats:** See various insights on your preferences and habits.
 
 
