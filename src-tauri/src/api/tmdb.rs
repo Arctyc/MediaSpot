@@ -1,4 +1,5 @@
 use reqwest::{Client, RequestBuilder};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use super::{check, extra, fact, join_opts, name_list, s, year_of};
@@ -176,22 +177,86 @@ const GENRES: [(i64, &str); 19] = [
     (37, "Western"),
 ];
 
+/// TMDB TV genres. The ids are fixed by TMDB.
+const TV_GENRES: [(i64, &str); 16] = [
+    (10759, "Action & Adventure"),
+    (16, "Animation"),
+    (35, "Comedy"),
+    (80, "Crime"),
+    (99, "Documentary"),
+    (18, "Drama"),
+    (10751, "Family"),
+    (10762, "Kids"),
+    (9648, "Mystery"),
+    (10763, "News"),
+    (10764, "Reality"),
+    (10765, "Sci-Fi & Fantasy"),
+    (10766, "Soap"),
+    (10767, "Talk"),
+    (10768, "War & Politics"),
+    (37, "Western"),
+];
+
+/// TV genres left out of discover results: these are rarely what people look for in a show feed.
+const TV_EXCLUDED_GENRES: &str = "10763|10767";
+
 pub fn genre_id(name: &str) -> Option<i64> {
     GENRES.iter().find(|(_, n)| n.eq_ignore_ascii_case(name.trim())).map(|(id, _)| *id)
 }
 
-pub fn genre_name(id: i64) -> Option<&'static str> {
-    GENRES.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
+/// The TMDB TV genre closest to a TVMaze genre. TVMaze's list is finer, so several map to one.
+pub fn tv_genre_for_tvmaze(name: &str) -> Option<i64> {
+    let id = match name.trim().to_ascii_lowercase().as_str() {
+        "action" | "adventure" | "espionage" => 10759,
+        "anime" => 16,
+        "comedy" => 35,
+        "crime" | "legal" => 80,
+        "nature" | "travel" | "history" => 99,
+        "drama" | "medical" | "romance" => 18,
+        "family" => 10751,
+        "children" => 10762,
+        "mystery" | "thriller" | "horror" => 9648,
+        "food" | "diy" => 10764,
+        "science-fiction" | "fantasy" | "supernatural" => 10765,
+        "war" => 10768,
+        "western" => 37,
+        _ => return None,
+    };
+    Some(id)
 }
 
-/// A movie as TMDB lists it in recommendation and discover results.
-#[derive(Debug, Clone)]
+/// Which TMDB catalogue a request is about.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Movie,
+    Tv,
+}
+
+impl Kind {
+    fn path(self) -> &'static str {
+        match self {
+            Kind::Movie => "movie",
+            Kind::Tv => "tv",
+        }
+    }
+
+    pub fn genre_name(self, id: i64) -> Option<&'static str> {
+        let table: &[(i64, &str)] = match self {
+            Kind::Movie => &GENRES,
+            Kind::Tv => &TV_GENRES,
+        };
+        table.iter().find(|(i, _)| *i == id).map(|(_, n)| *n)
+    }
+}
+
+/// A movie or show as TMDB lists it in recommendation and discover results.
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Listing {
     pub id: i64,
     pub title: String,
     pub summary: Option<String>,
     pub image_url: Option<String>,
-    /// Release date as "YYYY-MM-DD".
+    /// Release (or first air) date as "YYYY-MM-DD".
     pub release_date: Option<String>,
     pub genre_ids: Vec<i64>,
     /// Average vote out of 10.
@@ -199,7 +264,11 @@ pub struct Listing {
     pub vote_count: i64,
 }
 
-fn listings(v: &Value) -> Vec<Listing> {
+fn listings(v: &Value, kind: Kind) -> Vec<Listing> {
+    let (title, date) = match kind {
+        Kind::Movie => ("title", "release_date"),
+        Kind::Tv => ("name", "first_air_date"),
+    };
     v["results"]
         .as_array()
         .into_iter()
@@ -207,10 +276,10 @@ fn listings(v: &Value) -> Vec<Listing> {
         .filter_map(|r| {
             Some(Listing {
                 id: r["id"].as_i64()?,
-                title: s(&r["title"])?,
+                title: s(&r[title])?,
                 summary: s(&r["overview"]),
                 image_url: s(&r["poster_path"]).map(|p| format!("{IMG}/w342{p}")),
-                release_date: s(&r["release_date"]),
+                release_date: s(&r[date]),
                 genre_ids: r["genre_ids"].as_array().map(|a| a.iter().filter_map(|g| g.as_i64()).collect()).unwrap_or_default(),
                 vote_average: r["vote_average"].as_f64().unwrap_or(0.0),
                 vote_count: r["vote_count"].as_i64().unwrap_or(0),
@@ -219,12 +288,12 @@ fn listings(v: &Value) -> Vec<Listing> {
         .collect()
 }
 
-/// TMDB's recommendations for a movie, best first (one page).
-pub async fn recommendations(client: &Client, key: &str, id: i64) -> AppResult<Vec<Listing>> {
+/// TMDB's recommendations for a movie or show, best first (one page).
+pub async fn recommendations(client: &Client, key: &str, kind: Kind, id: i64) -> AppResult<Vec<Listing>> {
     require(key)?;
-    let req = client.get(format!("{BASE}/movie/{id}/recommendations"));
+    let req = client.get(format!("{BASE}/{}/{id}/recommendations", kind.path()));
     let v: Value = check(authed(req, key).send().await?, "TMDB").await?.json().await?;
-    Ok(listings(&v))
+    Ok(listings(&v, kind))
 }
 
 /// How `discover` orders its results.
@@ -234,10 +303,13 @@ pub enum DiscoverSort {
     Rating,
 }
 
-/// Movies in any of the given genres, within an optional release date range ("YYYY-MM-DD" bounds).
+/// Movies or shows in any of the given genres, within an optional release (first air) date range
+/// ("YYYY-MM-DD" bounds).
+#[allow(clippy::too_many_arguments)]
 pub async fn discover(
     client: &Client,
     key: &str,
+    kind: Kind,
     genres: &[i64],
     from: Option<&str>,
     until: Option<&str>,
@@ -245,33 +317,48 @@ pub async fn discover(
     page: usize,
 ) -> AppResult<Vec<Listing>> {
     require(key)?;
-    let mut query: Vec<(&str, String)> = vec![
-        ("include_adult", "false".into()),
-        ("include_video", "false".into()),
-        ("page", (page + 1).to_string()),
-    ];
+    let mut query: Vec<(&str, String)> = vec![("include_adult", "false".into()), ("page", (page + 1).to_string())];
+    // Shows collect far fewer votes than movies, so their thresholds are lower.
+    let (popular_votes, rated_votes, date_field) = match kind {
+        Kind::Movie => ("200", "1500", "primary_release_date"),
+        Kind::Tv => ("100", "300", "first_air_date"),
+    };
+    match kind {
+        Kind::Movie => query.push(("include_video", "false".into())),
+        Kind::Tv => query.push(("without_genres", TV_EXCLUDED_GENRES.into())),
+    }
     match sort {
         DiscoverSort::Popularity => {
             query.push(("sort_by", "popularity.desc".into()));
-            query.push(("vote_count.gte", "200".into()));
+            query.push(("vote_count.gte", popular_votes.into()));
         }
         DiscoverSort::Rating => {
             query.push(("sort_by", "vote_average.desc".into()));
-            query.push(("vote_count.gte", "1500".into()));
+            query.push(("vote_count.gte", rated_votes.into()));
         }
     }
     if !genres.is_empty() {
         query.push(("with_genres", genres.iter().map(|g| g.to_string()).collect::<Vec<_>>().join("|")));
     }
+    let gte = format!("{date_field}.gte");
+    let lte = format!("{date_field}.lte");
     if let Some(d) = from {
-        query.push(("primary_release_date.gte", d.to_string()));
+        query.push((gte.as_str(), d.to_string()));
     }
     if let Some(d) = until {
-        query.push(("primary_release_date.lte", d.to_string()));
+        query.push((lte.as_str(), d.to_string()));
     }
-    let req = client.get(format!("{BASE}/discover/movie")).query(&query);
+    let req = client.get(format!("{BASE}/discover/{}", kind.path())).query(&query);
     let v: Value = check(authed(req, key).send().await?, "TMDB").await?.json().await?;
-    Ok(listings(&v))
+    Ok(listings(&v, kind))
+}
+
+/// The IMDb and TheTVDB ids TMDB lists for a show.
+pub async fn tv_external_ids(client: &Client, key: &str, id: i64) -> AppResult<(Option<String>, Option<i64>)> {
+    require(key)?;
+    let req = client.get(format!("{BASE}/tv/{id}/external_ids"));
+    let v: Value = check(authed(req, key).send().await?, "TMDB").await?.json().await?;
+    Ok((s(&v["imdb_id"]), v["tvdb_id"].as_i64()))
 }
 
 #[cfg(test)]
@@ -283,7 +370,9 @@ mod discover_tests {
         assert_eq!(genre_id("Science Fiction"), Some(878));
         assert_eq!(genre_id(" drama "), Some(18));
         assert_eq!(genre_id("Unknown"), None);
-        assert_eq!(genre_name(27), Some("Horror"));
+        assert_eq!(Kind::Movie.genre_name(27), Some("Horror"));
+        assert_eq!(Kind::Tv.genre_name(10765), Some("Sci-Fi & Fantasy"));
+        assert_eq!(Kind::Tv.genre_name(27), None);
         assert!(GENRES.iter().all(|(id, n)| genre_id(n) == Some(*id)));
     }
 
@@ -295,13 +384,36 @@ mod discover_tests {
             { "id": 2, "title": "", "overview": "", "poster_path": null, "release_date": "", "genre_ids": [] },
             { "id": 3, "title": "C", "poster_path": null, "release_date": "", "genre_ids": [] }
         ]});
-        let l = listings(&v);
+        let l = listings(&v, Kind::Movie);
         assert_eq!(l.len(), 2);
         assert_eq!(l[0].genre_ids, vec![28, 12]);
         assert_eq!(l[0].image_url.as_deref(), Some("https://image.tmdb.org/t/p/w342/p.jpg"));
         assert_eq!(l[0].vote_count, 900);
         assert_eq!(l[1].id, 3);
         assert!(l[1].release_date.is_none() && l[1].image_url.is_none());
+    }
+
+    #[test]
+    fn parses_tv_listings_by_name_and_first_air_date() {
+        let v = serde_json::json!({ "results": [
+            { "id": 7, "name": "Show", "title": "ignored", "first_air_date": "2019-02-03", "genre_ids": [18] },
+            { "id": 8, "title": "No name", "first_air_date": "2019-02-03" }
+        ]});
+        let l = listings(&v, Kind::Tv);
+        assert_eq!(l.len(), 1);
+        assert_eq!(l[0].title, "Show");
+        assert_eq!(l[0].release_date.as_deref(), Some("2019-02-03"));
+    }
+
+    #[test]
+    fn tvmaze_genres_map_to_tmdb_tv_genres() {
+        assert_eq!(tv_genre_for_tvmaze("Science-Fiction"), Some(10765));
+        assert_eq!(tv_genre_for_tvmaze(" thriller "), Some(9648));
+        assert_eq!(tv_genre_for_tvmaze("Sports"), None);
+        for name in ["Action", "Anime", "Comedy", "Crime", "Drama", "Family", "Children", "Mystery", "War", "Western"] {
+            let id = tv_genre_for_tvmaze(name).unwrap();
+            assert!(Kind::Tv.genre_name(id).is_some(), "{name}");
+        }
     }
 }
 

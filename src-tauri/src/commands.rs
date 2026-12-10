@@ -8,6 +8,8 @@ use crate::error::{err, AppResult};
 use crate::history::{self, HistoryEntry};
 use crate::models::*;
 use crate::series;
+use crate::tmdb_pool;
+use crate::tv_ids;
 use crate::AppState;
 
 fn check_category(c: &str) -> AppResult<()> {
@@ -38,6 +40,51 @@ async fn fetch_details(state: &AppState, category: &str, source: &str, external_
         ("game", "igdb") => igdb::details(state, &settings, external_id).await,
         _ => err(format!("No online source available for {category}/{source}")),
     }
+}
+
+/// How long previewed details are reused. Long enough to save calls when coming back to a pick,
+/// short enough that a running show's episodes stay current.
+const PREVIEW_DETAILS_TTL: i64 = 7 * 24 * 60 * 60;
+/// Saved details are used to add an entry only when this fresh, so the library starts current.
+const ADD_DETAILS_MAX_AGE: i64 = 24 * 60 * 60;
+/// A trailer that was not found is looked for again after this long. Found ones are kept for good.
+const TRAILER_MISS_RETRY: i64 = 7 * 24 * 60 * 60;
+
+fn preview_key(kind: &str, category: &str, source: &str, external_id: &str) -> String {
+    format!("{kind}:{category}:{source}:{}", external_id.trim())
+}
+
+/// Provider details, reused when saved within `max_age` seconds, else fetched and saved.
+async fn fetch_details_cached(state: &AppState, category: &str, source: &str, external_id: &str, max_age: i64) -> AppResult<ItemData> {
+    let key = preview_key("details", category, source, external_id);
+    let now = Utc::now().timestamp();
+    let saved = state.with_db(|c| db::get_cached(c, &key))?;
+    if let Some((json, _)) = saved.filter(|(_, at)| now - at < max_age) {
+        if let Ok(d) = serde_json::from_str::<ItemData>(&json) {
+            return Ok(d);
+        }
+    }
+    let d = fetch_details(state, category, source, external_id).await?;
+    if let Ok(json) = serde_json::to_string(&d) {
+        state.with_db(|c| db::put_cached(c, &key, &json, now))?;
+    }
+    Ok(d)
+}
+
+/// A saved trailer lookup for an entry: `Some(Some(id))` for a trailer, `Some(None)` for a recent miss.
+fn saved_trailer(state: &AppState, category: &str, source: &str, external_id: &str) -> AppResult<Option<Option<String>>> {
+    let key = preview_key("trailer", category, source, external_id);
+    let now = Utc::now().timestamp();
+    Ok(state.with_db(|c| db::get_cached(c, &key))?.and_then(|(json, at)| {
+        let found: Option<String> = serde_json::from_str(&json).ok()?;
+        (found.is_some() || now - at < TRAILER_MISS_RETRY).then_some(found)
+    }))
+}
+
+fn save_trailer(state: &AppState, category: &str, source: &str, external_id: &str, found: &Option<String>) -> AppResult<()> {
+    let key = preview_key("trailer", category, source, external_id);
+    let json = serde_json::to_string(found).unwrap_or_else(|_| "null".into());
+    state.with_db(|c| db::put_cached(c, &key, &json, Utc::now().timestamp()))
 }
 
 /// Refreshes one item, records any detected changes and announces them to the UI.
@@ -130,7 +177,30 @@ pub async fn preview_details(
     external_id: String,
 ) -> AppResult<ItemPreview> {
     check_category(&category)?;
-    let d = fetch_details(&state, &category, &source, &external_id).await?;
+    let d = fetch_details_cached(&state, &category, &source, &external_id, PREVIEW_DETAILS_TTL).await?;
+    let now = Utc::now();
+    let episodes = d
+        .episodes
+        .unwrap_or_default()
+        .into_iter()
+        .enumerate()
+        .map(|(i, e)| Episode {
+            id: i as i64 + 1,
+            item_id: 0,
+            aired: db::is_aired(e.airstamp.as_deref(), e.airdate.as_deref(), false, now),
+            external_id: Some(e.external_id),
+            season: e.season,
+            number: e.number,
+            name: e.name,
+            airdate: e.airdate,
+            airstamp: e.airstamp,
+            runtime: e.runtime,
+            summary: e.summary,
+            image_url: e.image_url,
+            watched: false,
+            watched_at: None,
+        })
+        .collect();
     Ok(ItemPreview {
         category,
         source,
@@ -142,6 +212,7 @@ pub async fn preview_details(
         release_date: d.release_date,
         status: d.status,
         extra: d.extra,
+        episodes,
     })
 }
 
@@ -194,24 +265,66 @@ pub async fn get_trailer(state: State<'_, AppState>, category: String, id: i64) 
     if let Some(cached) = cached_trailer(&item.extra) {
         return Ok(cached.map(link));
     }
-    let tmdb_key = state.with_db(db::load_settings)?.tmdb_key;
-    let Some(ext) = item.external_id.clone().filter(|_| !tmdb_key.trim().is_empty()) else {
+    let Some(ext) = item.external_id.clone() else {
         return Ok(None);
     };
-    let found = match (category.as_str(), item.source.as_str()) {
-        ("movie", "tmdb") => tmdb::trailer(&state.http, &tmdb_key, "movie", &ext).await?,
+    // A lookup made while the entry was previewed is reused.
+    let found = match saved_trailer(&state, &category, &item.source, &ext)? {
+        Some(found) => found,
+        None => {
+            let stored = tvmaze::stored_external_ids(&item.extra);
+            let Some(found) = find_trailer(&state, &category, &item.source, &ext, stored.as_ref()).await? else {
+                return Ok(None);
+            };
+            found
+        }
+    };
+    let stored = serde_json::json!({ "key": found, "checked": db::now_str() });
+    state.with_db(|c| db::set_extra_field(c, &category, id, "trailer", stored))?;
+    Ok(found.map(link))
+}
+
+/// YouTube link to the trailer of a movie or show that is not in the library.
+#[tauri::command]
+pub async fn preview_trailer(state: State<'_, AppState>, category: String, source: String, external_id: String) -> AppResult<Option<String>> {
+    let found = match saved_trailer(&state, &category, &source, &external_id)? {
+        Some(found) => found,
+        None => match find_trailer(&state, &category, &source, &external_id, None).await? {
+            Some(found) => {
+                save_trailer(&state, &category, &source, &external_id, &found)?;
+                found
+            }
+            None => None,
+        },
+    };
+    Ok(found.map(|key| format!("https://www.youtube.com/watch?v={key}")))
+}
+
+/// Looks up a trailer's YouTube id on TMDB. `None` when the entry cannot have one looked up (no
+/// TMDB key, or a source without TMDB matching), `Some(None)` when TMDB has no trailer.
+async fn find_trailer(
+    state: &AppState,
+    category: &str,
+    source: &str,
+    ext: &str,
+    stored: Option<&ExternalIds>,
+) -> AppResult<Option<Option<String>>> {
+    let tmdb_key = state.with_db(db::load_settings)?.tmdb_key;
+    if tmdb_key.trim().is_empty() {
+        return Ok(None);
+    }
+    let found = match (category, source) {
+        ("movie", "tmdb") => tmdb::trailer(&state.http, &tmdb_key, "movie", ext).await?,
         ("tv", "tvmaze") => {
-            let (imdb, tvdb) = tvmaze::external_ids(&state.http, &ext).await?;
-            match tmdb::find_tv(&state.http, &tmdb_key, imdb.as_deref(), tvdb).await? {
+            let Ok(tvmaze_id) = ext.trim().parse::<i64>() else { return Ok(None) };
+            match show_tmdb_id(state, &tmdb_key, tvmaze_id, stored).await? {
                 Some(tv_id) => tmdb::trailer(&state.http, &tmdb_key, "tv", &tv_id.to_string()).await?,
                 None => None,
             }
         }
         _ => return Ok(None),
     };
-    let stored = serde_json::json!({ "key": found, "checked": db::now_str() });
-    state.with_db(|c| db::set_extra_field(c, &category, id, "trailer", stored))?;
-    Ok(found.map(link))
+    Ok(Some(found))
 }
 
 #[tauri::command]
@@ -259,7 +372,7 @@ pub async fn add_from_search(
             db::get_item(c, &category, id)
         });
     }
-    let data = fetch_details(&state, &category, &source, &external_id).await?;
+    let data = fetch_details_cached(&state, &category, &source, &external_id, ADD_DETAILS_MAX_AGE).await?;
     state.with_db(|c| {
         let id = db::insert_item(c, &category, &section, &source, Some(external_id.as_str()), &data)?;
         if let Some(eps) = &data.episodes {
@@ -697,11 +810,25 @@ const DISCOVER_MIN_FRESH: usize = 60;
 /// Pages of tag candidates fetched at most while looking for games that are not cooling.
 const DISCOVER_MAX_PAGES: usize = 3;
 const PLATFORMS_KEY: &str = "discover_platforms";
-/// Movies whose recommendations seed the list.
-const MOVIE_SEEDS: usize = 30;
+/// Movies or shows whose TMDB recommendations seed the list.
+const TMDB_SEEDS: usize = 30;
 /// Pages of TMDB discover results fetched per ordering.
-const MOVIE_POPULAR_PAGES: usize = 4;
-const MOVIE_RATED_PAGES: usize = 2;
+const TMDB_POPULAR_PAGES: usize = 4;
+const TMDB_RATED_PAGES: usize = 2;
+/// Library shows matched to TMDB per build at most, so a first build over a large library stays
+/// bounded. Later builds pick up the rest; matches are remembered.
+const TV_LIBRARY_LOOKUPS: usize = 120;
+/// TMDB picks matched back to TVMaze per build at most. Each new match costs rate-limited TVMaze
+/// calls; matches are remembered. More are matched when the shown list runs low.
+const TV_PICK_LOOKUPS: usize = 40;
+/// A TV list with fewer picks left than this is topped up with more matches, if there are any.
+const TV_LOW_WATER: usize = 30;
+/// Minimum seconds between top-ups.
+const TV_TOP_UP_GAP: i64 = 60;
+/// Shows kept in the TV list.
+const TV_KEEP: usize = 120;
+/// Failed lookups tolerated in one build before the rest are skipped.
+const TV_MAX_LOOKUP_ERRORS: usize = 3;
 const PLATFORM_LIST_KEY: &str = "igdb_platform_names";
 const PLATFORM_LIST_TTL: i64 = 30 * 24 * 60 * 60;
 
@@ -713,7 +840,15 @@ struct DiscoverCache {
     #[serde(default)]
     years: YearRange,
     signature: String,
+    /// When the list was generated. Re-ranks after a library change and top-ups keep it, so the
+    /// seen history does not count them as a new list.
     generated_at: i64,
+    /// Unix second of the latest build of any kind.
+    #[serde(default)]
+    built_at: i64,
+    /// Further picks could still be matched into the list.
+    #[serde(default)]
+    more: bool,
     items: Vec<Recommendation>,
 }
 
@@ -722,6 +857,8 @@ fn discover_source(category: &str) -> AppResult<&'static str> {
     match category {
         "game" => Ok("igdb"),
         "movie" => Ok("tmdb"),
+        // Shows are ranked through TMDB, but the list holds TVMaze shows like the library does.
+        "tv" => Ok("tvmaze"),
         _ => err("Discovery is not available for this category yet."),
     }
 }
@@ -824,39 +961,54 @@ fn date_ts(date: &str) -> Option<i64> {
     chrono::NaiveDate::parse_from_str(date, "%Y-%m-%d").ok()?.and_hms_opt(0, 0, 0).map(|d| d.and_utc().timestamp())
 }
 
+/// What a build produced.
+struct Built {
+    items: Vec<Recommendation>,
+    /// Further picks could be matched into the list later (TV only).
+    more: bool,
+}
+
+fn load_pool(state: &AppState, category: &str) -> AppResult<tmdb_pool::Pool> {
+    state.with_db(|c| Ok(tmdb_pool::Pool::parse(db::get_setting(c, &tmdb_pool::settings_key(category))?.as_deref())))
+}
+
+fn save_pool(state: &AppState, category: &str, pool: &mut tmdb_pool::Pool, library: &[discover::Source]) -> AppResult<()> {
+    pool.prune(&library.iter().map(|s| s.id).collect());
+    let json = pool.to_json();
+    state.with_db(|c| db::set_setting(c, &tmdb_pool::settings_key(category), &json))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn build_movie_recommendations(
     state: &AppState,
     settings: &Settings,
-    sources: &[discover::Source],
-    tags: &std::collections::HashMap<i64, Vec<i64>>,
+    lib: &LibraryInputs,
     ignored: &std::collections::HashSet<i64>,
     years: &YearRange,
     cooling: &std::collections::HashMap<i64, i64>,
-) -> AppResult<Vec<Recommendation>> {
-    use std::collections::{HashMap, HashSet};
-
-    let bounds = discover::year_bounds(years);
-    let owned: HashSet<i64> = sources.iter().map(|s| s.id).chain(ignored.iter().copied()).collect();
-    let mut ranked: Vec<&discover::Source> = sources.iter().collect();
-    ranked.sort_by(|a, b| discover::weight(b.rating).total_cmp(&discover::weight(a.rating)).then(a.id.cmp(&b.id)));
-    let key = settings.tmdb_key.as_str();
-
-    let mut listings: HashMap<i64, tmdb::Listing> = HashMap::new();
-    let mut first_err = None;
-    let mut similar: HashMap<i64, Vec<i64>> = HashMap::new();
-    for seed in ranked.iter().filter(|s| discover::weight(s.rating) > 0.0).take(MOVIE_SEEDS) {
-        match tmdb::recommendations(&state.http, key, seed.id).await {
-            Ok(list) => {
-                similar.insert(seed.id, list.iter().map(|l| l.id).collect());
-                for l in list {
-                    listings.entry(l.id).or_insert(l);
-                }
-            }
-            Err(e) => {
-                first_err.get_or_insert(e);
-            }
+    force: bool,
+) -> AppResult<Built> {
+    let now = Utc::now().timestamp();
+    let mut pool = load_pool(state, "movie")?;
+    let failed = fill_tmdb_pool(state, settings, tmdb::Kind::Movie, &mut pool, &lib.sources, &lib.tags, years, force, now).await;
+    save_pool(state, "movie", &mut pool, &lib.sources)?;
+    if let Some(e) = failed {
+        if pool.listings.is_empty() {
+            return Err(e);
         }
     }
+    let owned: std::collections::HashSet<i64> = lib.sources.iter().map(|s| s.id).chain(ignored.iter().copied()).collect();
+    let scored = rank_tmdb_pool(tmdb::Kind::Movie, &pool, &lib.sources, &lib.tags, &owned, years, cooling);
+    Ok(Built { items: discover::arrange(scored, cooling, DISCOVER_KEEP, DISCOVER_MIN_FRESH), more: false })
+}
+
+/// Taste profile from library titles keyed by TMDB id, with their saved TMDB recommendations.
+fn tmdb_profile(
+    pool: &tmdb_pool::Pool,
+    sources: &[discover::Source],
+    tags: &std::collections::HashMap<i64, Vec<i64>>,
+) -> discover::Profile {
+    let similar = pool.similar_for(&sources.iter().map(|s| s.id).collect::<Vec<_>>());
     let metas: Vec<discover::SourceMeta> = sources
         .iter()
         .map(|s| discover::SourceMeta {
@@ -866,46 +1018,96 @@ async fn build_movie_recommendations(
             collections: Vec::new(),
         })
         .collect();
-    let profile = discover::build_profile(sources, &metas);
+    discover::build_profile(sources, &metas)
+}
 
-    let from = years.min.map(|y| format!("{y}-01-01"));
-    let until = years.max.map(|y| format!("{y}-12-31"));
-    let top_genres = profile.top_tags(3);
-    let mut discovered: Vec<i64> = Vec::new();
-    for (sort, pages) in [(tmdb::DiscoverSort::Popularity, MOVIE_POPULAR_PAGES), (tmdb::DiscoverSort::Rating, MOVIE_RATED_PAGES)] {
-        for page in 0..pages {
-            match tmdb::discover(&state.http, key, &top_genres, from.as_deref(), until.as_deref(), sort, page).await {
-                Ok(batch) if !batch.is_empty() => {
-                    for l in batch {
-                        discovered.push(l.id);
-                        listings.entry(l.id).or_insert(l);
-                    }
-                }
-                Ok(_) => break,
-                Err(e) => {
-                    first_err.get_or_insert(e);
-                    break;
-                }
+/// Fetches what the saved pool lacks: TMDB recommendations for the best rated titles that have
+/// none or old ones, and the genre discover pages when they are stale or `force` is set. Returns
+/// the first error; whatever was fetched is kept.
+#[allow(clippy::too_many_arguments)]
+async fn fill_tmdb_pool(
+    state: &AppState,
+    settings: &Settings,
+    kind: tmdb::Kind,
+    pool: &mut tmdb_pool::Pool,
+    sources: &[discover::Source],
+    tags: &std::collections::HashMap<i64, Vec<i64>>,
+    years: &YearRange,
+    force: bool,
+    now: i64,
+) -> Option<crate::error::AppError> {
+    let key = settings.tmdb_key.as_str();
+    let mut first_err = None;
+    let mut ranked: Vec<&discover::Source> = sources.iter().filter(|s| discover::weight(s.rating) > 0.0).collect();
+    ranked.sort_by(|a, b| discover::weight(b.rating).total_cmp(&discover::weight(a.rating)).then(a.id.cmp(&b.id)));
+    let due: Vec<i64> = ranked.iter().take(TMDB_SEEDS).map(|s| s.id).filter(|id| pool.seed_stale(*id, now)).collect();
+    for id in due {
+        match tmdb::recommendations(&state.http, key, kind, id).await {
+            Ok(list) => pool.set_seed(id, list, now),
+            Err(e) => {
+                first_err.get_or_insert(e);
             }
         }
     }
-    if listings.is_empty() {
-        if let Some(e) = first_err {
-            return Err(e);
+
+    if force || pool.discover_stale(years, now) {
+        let top_genres = tmdb_profile(pool, sources, tags).top_tags(3);
+        let from = years.min.map(|y| format!("{y}-01-01"));
+        let until = years.max.map(|y| format!("{y}-12-31"));
+        let mut found = Vec::new();
+        let mut any_ok = false;
+        for (sort, pages) in [(tmdb::DiscoverSort::Popularity, TMDB_POPULAR_PAGES), (tmdb::DiscoverSort::Rating, TMDB_RATED_PAGES)] {
+            for page in 0..pages {
+                match tmdb::discover(&state.http, key, kind, &top_genres, from.as_deref(), until.as_deref(), sort, page).await {
+                    Ok(batch) => {
+                        any_ok = true;
+                        if batch.is_empty() {
+                            break;
+                        }
+                        found.extend(batch);
+                    }
+                    Err(e) => {
+                        first_err.get_or_insert(e);
+                        break;
+                    }
+                }
+            }
+        }
+        // A failed fetch keeps the older pages rather than emptying the pool.
+        if any_ok {
+            pool.set_discovered(found, years, now);
         }
     }
+    first_err
+}
 
+/// Scores the saved pool for the library, without contacting TMDB. Keyed by TMDB id; `owned` ids
+/// are left out.
+fn rank_tmdb_pool(
+    kind: tmdb::Kind,
+    pool: &tmdb_pool::Pool,
+    sources: &[discover::Source],
+    tags: &std::collections::HashMap<i64, Vec<i64>>,
+    owned: &std::collections::HashSet<i64>,
+    years: &YearRange,
+    cooling: &std::collections::HashMap<i64, i64>,
+) -> Vec<(i64, f64, Recommendation)> {
+    use std::collections::HashMap;
+
+    let bounds = discover::year_bounds(years);
+    let profile = tmdb_profile(pool, sources, tags);
+    let listings = &pool.listings;
     let candidate = |id: &i64| {
         listings.get(id).map(|l| discover::Candidate { id: l.id, tags: l.genre_ids.clone(), rating_count: l.vote_count })
     };
     let from_similar: Vec<discover::Candidate> = profile.similar.keys().filter_map(candidate).collect();
-    let from_tags: Vec<discover::Candidate> = discovered.iter().filter_map(candidate).collect();
+    let from_tags: Vec<discover::Candidate> = pool.discovered.iter().filter_map(candidate).collect();
     let shortlist =
-        discover::shortlist(&profile, vec![from_tags, from_similar], &owned, cooling, DISCOVER_SHORTLIST, DISCOVER_RESERVE);
+        discover::shortlist(&profile, vec![from_tags, from_similar], owned, cooling, DISCOVER_SHORTLIST, DISCOVER_RESERVE);
 
     let today = Utc::now().format("%Y-%m-%d").to_string();
     let titles: HashMap<i64, &str> = sources.iter().map(|s| (s.id, s.title.as_str())).collect();
-    let scored: Vec<(i64, f64, Recommendation)> = shortlist
+    shortlist
         .iter()
         .filter_map(|c| listings.get(&c.id).map(|l| (c, l)))
         .filter(|(_, l)| l.image_url.is_some())
@@ -916,7 +1118,7 @@ async fn build_movie_recommendations(
             let mut liked: Vec<i64> =
                 c.tags.iter().copied().filter(|t| profile.affinity.get(t).copied().unwrap_or(0.0) > 0.0).collect();
             liked.sort_by(|a, b| profile.affinity[b].total_cmp(&profile.affinity[a]).then(a.cmp(b)));
-            let liked_names: Vec<&str> = liked.iter().filter_map(|t| tmdb::genre_name(*t)).take(2).collect();
+            let liked_names: Vec<&str> = liked.iter().filter_map(|t| kind.genre_name(*t)).take(2).collect();
             let reason = if !because.is_empty() {
                 format!("Similar to {}", because.join(", "))
             } else if !liked_names.is_empty() {
@@ -935,42 +1137,263 @@ async fn build_movie_recommendations(
                     summary: l.summary.clone(),
                     image_url: l.image_url.clone(),
                     year: api::year_of(&l.release_date),
-                    genres: l.genre_ids.iter().filter_map(|g| tmdb::genre_name(*g)).take(4).map(String::from).collect(),
+                    genres: l.genre_ids.iter().filter_map(|g| kind.genre_name(*g)).take(4).map(String::from).collect(),
                     rating: (l.vote_count >= 50).then(|| (l.vote_average * 10.0).round() as i64),
                     reason,
                     platforms: Vec::new(),
                 },
             )
         })
-        .collect();
-    Ok(discover::arrange(scored, cooling, DISCOVER_KEEP, DISCOVER_MIN_FRESH))
+        .collect()
 }
 
-/// Library entries that feed recommendations, with TMDB genre ids for movies.
-fn discover_sources(
-    c: &rusqlite::Connection,
-    category: &str,
-    provider: &str,
-) -> AppResult<(Vec<discover::Source>, std::collections::HashMap<i64, Vec<i64>>)> {
-    let mut tags = std::collections::HashMap::new();
+/// The TVMaze show matching a TMDB show, through the IMDb and TheTVDB ids both providers know.
+async fn tvmaze_for_tmdb(state: &AppState, key: &str, tmdb_id: i64) -> AppResult<Option<i64>> {
+    let (imdb, tvdb) = tmdb::tv_external_ids(&state.http, key, tmdb_id).await?;
+    tvmaze::lookup(&state.http, imdb.as_deref(), tvdb).await
+}
+
+/// The TMDB show matching a library show. Uses the ids its details stored, else asks TVMaze.
+async fn tmdb_for_tvmaze(state: &AppState, key: &str, tvmaze_id: i64, stored: Option<&ExternalIds>) -> AppResult<Option<i64>> {
+    let (imdb, tvdb) = match stored {
+        Some(ids) => ids.clone(),
+        None => tvmaze::external_ids(&state.http, &tvmaze_id.to_string()).await?,
+    };
+    tmdb::find_tv(&state.http, key, imdb.as_deref(), tvdb).await
+}
+
+fn load_id_map(state: &AppState) -> AppResult<tv_ids::IdMap> {
+    state.with_db(|c| Ok(tv_ids::IdMap::parse(db::get_setting(c, tv_ids::SETTINGS_KEY)?.as_deref())))
+}
+
+/// Saves the matches, keeping any that were saved meanwhile by a trailer lookup.
+fn save_id_map(state: &AppState, map: &tv_ids::IdMap) -> AppResult<()> {
+    state.with_db(|c| {
+        let mut current = tv_ids::IdMap::parse(db::get_setting(c, tv_ids::SETTINGS_KEY)?.as_deref());
+        current.merge_from(map.clone());
+        db::set_setting(c, tv_ids::SETTINGS_KEY, &current.to_json())
+    })
+}
+
+/// The TMDB id of a TVMaze show, from the saved matches, else looked up and saved.
+async fn show_tmdb_id(state: &AppState, key: &str, tvmaze_id: i64, stored: Option<&ExternalIds>) -> AppResult<Option<i64>> {
+    let now = Utc::now().timestamp();
+    let mut map = load_id_map(state)?;
+    if let Some(known) = map.tmdb_of(tvmaze_id, now) {
+        return Ok(known);
+    }
+    let found = tmdb_for_tvmaze(state, key, tvmaze_id, stored).await?;
+    map.set_from_tvmaze(tvmaze_id, found, now);
+    save_id_map(state, &map)?;
+    Ok(found)
+}
+
+/// TVMaze has no recommendations of its own, so shows are ranked on TMDB: library shows are
+/// matched to TMDB ids, ranked like movies from the saved pool, then the best picks are matched
+/// back to TVMaze so they can be added, previewed and ignored like any other show. Matches are
+/// remembered in both directions. Only part of the picks are matched per build; `more` says when
+/// further ones could be. `ignored` and `cooling` hold TVMaze ids.
+#[allow(clippy::too_many_arguments)]
+async fn build_tv_recommendations(
+    state: &AppState,
+    settings: &Settings,
+    lib: &LibraryInputs,
+    ignored: &std::collections::HashSet<i64>,
+    years: &YearRange,
+    cooling: &std::collections::HashMap<i64, i64>,
+    force: bool,
+) -> AppResult<Built> {
+    use std::collections::{HashMap, HashSet};
+
+    let key = settings.tmdb_key.as_str();
+    if key.trim().is_empty() {
+        return err("TV discovery finds shows through TMDB. Add a TMDB API key in Settings.");
+    }
+    let now = Utc::now().timestamp();
+    let mut map = load_id_map(state)?;
+    let mut first_err = None;
+
+    // Library shows to TMDB, strongest first so the seeds are matched before the budget runs out.
+    let mut ranked: Vec<&discover::Source> = lib.sources.iter().collect();
+    ranked.sort_by(|a, b| discover::weight(b.rating).total_cmp(&discover::weight(a.rating)).then(a.id.cmp(&b.id)));
+    let (mut lookups, mut errors) = (0, 0);
+    for s in ranked {
+        if map.tmdb_of(s.id, now).is_some() {
+            continue;
+        }
+        if lookups >= TV_LIBRARY_LOOKUPS || errors >= TV_MAX_LOOKUP_ERRORS {
+            break;
+        }
+        lookups += 1;
+        match tmdb_for_tvmaze(state, key, s.id, lib.externals.get(&s.id)).await {
+            Ok(found) => map.set_from_tvmaze(s.id, found, now),
+            Err(e) => {
+                errors += 1;
+                first_err.get_or_insert(e);
+            }
+        }
+    }
+    if lookups > 0 {
+        save_id_map(state, &map)?;
+    }
+
+    // The taste profile works on TMDB ids. Two library entries matching one show count once.
     let mut sources = Vec::new();
+    let mut tags: HashMap<i64, Vec<i64>> = HashMap::new();
+    for s in &lib.sources {
+        let Some(t) = map.tmdb_of(s.id, now).flatten() else { continue };
+        if tags.contains_key(&t) {
+            continue;
+        }
+        tags.insert(t, lib.tags.get(&s.id).cloned().unwrap_or_default());
+        sources.push(discover::Source { id: t, title: s.title.clone(), rating: s.rating });
+    }
+    if sources.is_empty() {
+        return first_err.map_or(Ok(Built { items: Vec::new(), more: false }), Err);
+    }
+
+    let mut pool = load_pool(state, "tv")?;
+    if let Some(e) = fill_tmdb_pool(state, settings, tmdb::Kind::Tv, &mut pool, &sources, &tags, years, force, now).await {
+        first_err.get_or_insert(e);
+    }
+    save_pool(state, "tv", &mut pool, &sources)?;
+    if pool.listings.is_empty() {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+    }
+
+    let owned_tvmaze: HashSet<i64> = lib.sources.iter().map(|s| s.id).chain(ignored.iter().copied()).collect();
+    let ignored_by_tmdb = map.to_tmdb_keys(&ignored.iter().map(|id| (*id, ())).collect(), now);
+    let owned_tmdb: HashSet<i64> = sources.iter().map(|s| s.id).chain(ignored_by_tmdb.into_keys()).collect();
+    let cooling_tmdb = map.to_tmdb_keys(cooling, now);
+    let scored = rank_tmdb_pool(tmdb::Kind::Tv, &pool, &sources, &tags, &owned_tmdb, years, &cooling_tmdb);
+    let ordered = discover::arrange(scored, &cooling_tmdb, DISCOVER_KEEP, DISCOVER_MIN_FRESH);
+
+    // Best picks back to TVMaze, keeping their order. Already matched picks cost nothing; new
+    // matches stop at the budget and are picked up by a later top-up. Picks TVMaze does not list
+    // are dropped.
+    let mut out = Vec::new();
+    let mut placed = HashSet::new();
+    let (mut lookups, mut errors) = (0, 0);
+    let mut more = false;
+    let mut picks = ordered.into_iter();
+    for mut r in picks.by_ref() {
+        let Ok(tmdb_id) = r.external_id.parse::<i64>() else { continue };
+        let tvmaze_id = match map.tvmaze_of(tmdb_id, now) {
+            Some(known) => known,
+            None if lookups < TV_PICK_LOOKUPS && errors < TV_MAX_LOOKUP_ERRORS => {
+                lookups += 1;
+                match tvmaze_for_tmdb(state, key, tmdb_id).await {
+                    Ok(found) => {
+                        map.set_from_tmdb(tmdb_id, found, now);
+                        found
+                    }
+                    Err(e) => {
+                        errors += 1;
+                        first_err.get_or_insert(e);
+                        None
+                    }
+                }
+            }
+            None => {
+                more = true;
+                None
+            }
+        };
+        let Some(id) = tvmaze_id else { continue };
+        if owned_tvmaze.contains(&id) || !placed.insert(id) {
+            continue;
+        }
+        r.source = "tvmaze".into();
+        r.external_id = id.to_string();
+        out.push(r);
+        if out.len() >= TV_KEEP {
+            break;
+        }
+    }
+    more = more || picks.any(|r| r.external_id.parse::<i64>().map_or(false, |t| map.tvmaze_of(t, now).is_none()));
+    if lookups > 0 {
+        save_id_map(state, &map)?;
+    }
+    if out.is_empty() {
+        if let Some(e) = first_err {
+            return Err(e);
+        }
+    }
+    Ok(Built { items: out, more })
+}
+
+/// IMDb and TheTVDB ids of a show.
+type ExternalIds = (Option<String>, Option<i64>);
+
+/// Library entries that feed recommendations.
+struct LibraryInputs {
+    sources: Vec<discover::Source>,
+    /// Genre ids on TMDB's scale, for movies and shows.
+    tags: std::collections::HashMap<i64, Vec<i64>>,
+    /// For shows, the ids their details stored.
+    externals: std::collections::HashMap<i64, ExternalIds>,
+}
+
+fn discover_sources(c: &rusqlite::Connection, category: &str, provider: &str) -> AppResult<LibraryInputs> {
+    let mut lib = LibraryInputs { sources: Vec::new(), tags: Default::default(), externals: Default::default() };
     for i in db::list_items_raw(c, category, None, false)?.into_iter().filter(|i| i.source == provider) {
         let Some(id) = i.external_id.as_deref().and_then(|e| e.parse::<i64>().ok()) else { continue };
-        if category == "movie" {
-            let ids: Vec<i64> = i.extra["genres"]
-                .as_array()
-                .map(|a| a.iter().filter_map(|g| g.as_str().and_then(tmdb::genre_id)).collect())
-                .unwrap_or_default();
-            tags.insert(id, ids);
+        let genre_ids = |to_id: fn(&str) -> Option<i64>| {
+            let mut ids: Vec<i64> = Vec::new();
+            for g in i.extra["genres"].as_array().into_iter().flatten().filter_map(|g| g.as_str().and_then(to_id)) {
+                if !ids.contains(&g) {
+                    ids.push(g);
+                }
+            }
+            ids
+        };
+        match category {
+            "movie" => {
+                lib.tags.insert(id, genre_ids(tmdb::genre_id));
+            }
+            "tv" => {
+                lib.tags.insert(id, genre_ids(tmdb::tv_genre_for_tvmaze));
+                if let Some(ids) = tvmaze::stored_external_ids(&i.extra) {
+                    lib.externals.insert(id, ids);
+                }
+            }
+            _ => {}
         }
-        sources.push(discover::Source { id, title: i.title, rating: i.rating });
+        lib.sources.push(discover::Source { id, title: i.title, rating: i.rating });
     }
-    Ok((sources, tags))
+    Ok(lib)
 }
 
-/// Recommendations for the library of a category. Served from a local cache; the provider is
-/// contacted only when the cache is missing, a day old, or the library changed and the cache is at
-/// least 15 minutes old. Rebuilds are spaced out.
+/// Cached picks that are neither in the library nor ignored.
+fn serve(
+    state: &AppState,
+    category: &str,
+    provider: &str,
+    items: &[Recommendation],
+    ignored_ids: &std::collections::HashSet<i64>,
+) -> AppResult<Vec<Recommendation>> {
+    state.with_db(|c| {
+        let mut out = Vec::with_capacity(items.len());
+        for r in items {
+            let hidden = r.source == provider && r.external_id.parse::<i64>().map_or(false, |id| ignored_ids.contains(&id));
+            if !hidden && db::find_existing(c, category, &r.source, &r.external_id)?.is_none() {
+                out.push(r.clone());
+            }
+        }
+        Ok(out)
+    })
+}
+
+/// Recommendations for the library of a category, served from a local cache.
+///
+/// Movies and shows are ranked on this computer from a saved pool of TMDB candidates, so a library
+/// change only re-ranks the pool: TMDB is asked again only for titles whose recommendations are
+/// missing or two weeks old, and for genre pages that are five days old or on a manual refresh. A
+/// TV list that runs low is topped up with further matches. Games are rebuilt from IGDB when the
+/// library changed and the list is at least 15 minutes old. Every list is regenerated daily so
+/// seen picks rotate out. Rebuilds are spaced out.
 #[tauri::command]
 pub async fn discover_items(state: State<'_, AppState>, category: String, refresh: bool) -> AppResult<DiscoverResult> {
     use std::sync::atomic::Ordering;
@@ -978,34 +1401,48 @@ pub async fn discover_items(state: State<'_, AppState>, category: String, refres
     let provider = discover_source(&category)?;
     let settings = state.with_db(db::load_settings)?;
     let cache_key = discover_key(&category);
-    let (sources, tags, cache, ignored, seen) = state.with_db(|c| {
-        let (sources, tags) = discover_sources(c, &category, provider)?;
+    let (lib, cache, ignored, seen) = state.with_db(|c| {
+        let lib = discover_sources(c, &category, provider)?;
         let cache = db::get_setting(c, &cache_key)?.and_then(|s| serde_json::from_str::<DiscoverCache>(&s).ok());
         let ignored: Vec<IgnoredGame> = db::list_ignored(c)?.into_iter().filter(|g| g.source == provider).collect();
         let seen = db::list_seen(c, provider)?;
-        Ok((sources, tags, cache, ignored, seen))
+        Ok((lib, cache, ignored, seen))
     })?;
     let ignored_count = ignored.len() as i64;
     let ignored_ids: std::collections::HashSet<i64> = ignored.iter().filter_map(|g| g.external_id.parse().ok()).collect();
 
-    if sources.is_empty() {
-        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0, ignored_count });
+    if lib.sources.is_empty() {
+        return Ok(DiscoverResult { items: Vec::new(), generated_at: 0, refresh_in: 0, ignored_count, more: false });
     }
 
     let years = state.with_db(|c| Ok(load_years(c, &category)))?;
     let now = Utc::now().timestamp();
-    let sig = discover::signature(&sources);
-    let rebuild = match &cache {
-        None => true,
-        Some(c) if c.version < DISCOVER_VERSION || c.years != years => true,
+    let sig = discover::signature(&lib.sources);
+    let pooled = category != "game";
+    let mut served = None;
+    // Some(true) generates a new list, Some(false) re-ranks or tops up the current one.
+    let plan = match &cache {
+        None => Some(true),
+        Some(c) if c.version < DISCOVER_VERSION || c.years != years => Some(true),
         Some(c) => {
             let age = now - c.generated_at;
-            age >= DISCOVER_MIN_AGE && (refresh || c.signature != sig || age >= DISCOVER_TTL)
+            if age >= DISCOVER_TTL || (refresh && age >= DISCOVER_MIN_AGE) {
+                Some(true)
+            } else if c.signature != sig && (pooled || age >= DISCOVER_MIN_AGE) {
+                Some(!pooled)
+            } else if c.more && now - c.built_at >= TV_TOP_UP_GAP {
+                let items = serve(&state, &category, provider, &c.items, &ignored_ids)?;
+                let low = items.len() < TV_LOW_WATER;
+                served = Some(items);
+                low.then_some(false)
+            } else {
+                None
+            }
         }
     };
 
     let mut cache = cache;
-    if rebuild {
+    if let Some(new_generation) = plan {
         if state.discover_busy.compare_exchange(false, true, Ordering::SeqCst, Ordering::SeqCst).is_err() {
             return err("Recommendations are already being built.");
         }
@@ -1022,33 +1459,46 @@ pub async fn discover_items(state: State<'_, AppState>, category: String, refres
             tokio::time::sleep(wait).await;
         }
         let cooling = discover::cooling(&seen, Utc::now().timestamp());
-        let items = if category == "movie" {
-            build_movie_recommendations(&state, &settings, &sources, &tags, &ignored_ids, &years, &cooling).await?
-        } else {
-            build_game_recommendations(&state, &settings, &sources, &ignored_ids, &years, &cooling).await?
+        let force = refresh && new_generation;
+        let built = match category.as_str() {
+            "movie" => build_movie_recommendations(&state, &settings, &lib, &ignored_ids, &years, &cooling, force).await?,
+            "tv" => build_tv_recommendations(&state, &settings, &lib, &ignored_ids, &years, &cooling, force).await?,
+            _ => Built {
+                items: build_game_recommendations(&state, &settings, &lib.sources, &ignored_ids, &years, &cooling).await?,
+                more: false,
+            },
         };
-        let fresh = DiscoverCache { version: DISCOVER_VERSION, years: years.clone(), signature: sig, generated_at: Utc::now().timestamp(), items };
+        let built_at = Utc::now().timestamp();
+        let generated_at = match (&cache, new_generation) {
+            (Some(c), false) => c.generated_at,
+            _ => built_at,
+        };
+        let fresh = DiscoverCache {
+            version: DISCOVER_VERSION,
+            years: years.clone(),
+            signature: sig,
+            generated_at,
+            built_at,
+            more: built.more,
+            items: built.items,
+        };
         let json = serde_json::to_string(&fresh).map_err(|e| crate::error::AppError::Msg(e.to_string()))?;
         state.with_db(|c| db::set_setting(c, &cache_key, &json))?;
         cache = Some(fresh);
+        served = None;
     }
 
     let cache = cache.expect("cache exists after a rebuild");
-    let items = state.with_db(|c| {
-        let mut out = Vec::with_capacity(cache.items.len());
-        for r in cache.items {
-            let hidden = r.source == provider && r.external_id.parse::<i64>().map_or(false, |id| ignored_ids.contains(&id));
-            if !hidden && db::find_existing(c, &category, &r.source, &r.external_id)?.is_none() {
-                out.push(r);
-            }
-        }
-        Ok(out)
-    })?;
+    let items = match served {
+        Some(items) => items,
+        None => serve(&state, &category, provider, &cache.items, &ignored_ids)?,
+    };
     Ok(DiscoverResult {
         items,
         generated_at: cache.generated_at,
         refresh_in: (DISCOVER_MIN_AGE - (Utc::now().timestamp() - cache.generated_at)).max(0),
         ignored_count,
+        more: cache.more,
     })
 }
 

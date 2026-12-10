@@ -139,7 +139,7 @@ pub struct LibraryData {
     pub series: Vec<SeriesSummary>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ItemData {
     pub title: String,
     pub subtitle: Option<String>,
@@ -151,7 +151,7 @@ pub struct ItemData {
     pub episodes: Option<Vec<EpisodeData>>,
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct EpisodeData {
     pub external_id: String,
     pub season: i64,
@@ -224,6 +224,8 @@ pub struct ItemPreview {
     pub release_date: Option<String>,
     pub status: Option<String>,
     pub extra: Value,
+    /// For shows, every episode, none of them watched. Empty for other categories.
+    pub episodes: Vec<Episode>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -298,4 +300,6 @@ pub struct DiscoverResult {
     /// Seconds until the list can be rebuilt.
     pub refresh_in: i64,
     pub ignored_count: i64,
+    /// Further picks can be matched in when the list runs low.
+    pub more: bool,
 }

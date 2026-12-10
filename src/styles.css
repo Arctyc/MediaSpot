@@ -253,6 +253,7 @@ code { background: var(--panel-2); padding: 2px 6px; border-radius: 4px; word-br
 .episode-row:hover { background: rgba(255, 255, 255, .02); }
 .episode-row.watched .ep-name { color: var(--muted); }
 .episode-row.unaired { opacity: .6; cursor: default; }
+.episode-row.readonly { grid-template-columns: 52px 1fr auto auto; cursor: default; }
 .ep-num { color: var(--muted); font-variant-numeric: tabular-nums; }
 .ep-name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ep-runtime { color: var(--muted); font-size: 12px; white-space: nowrap; text-align: right; }

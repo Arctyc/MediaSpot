@@ -14,7 +14,7 @@ import Toasts from "./components/Toasts";
 import { PrefsContext } from "./prefs";
 import { RatePromptProvider } from "./ratePrompt";
 
-export type TvTab = "library" | "next" | "upcoming";
+export type TvTab = "library" | "next" | "upcoming" | "discover";
 export type Page = Category | "settings" | "history" | "stats";
 
 /** Simple navigation stack so "Back" always returns to where you came from. */

@@ -9,6 +9,8 @@ import YearRangeFilter from "./YearRangeFilter";
 import PlatformPicker, { PlatformChips } from "./PlatformPicker";
 
 const SHOWN = 100;
+/** Fewer picks left than this asks for more, when the list says more can be matched. */
+const LOW_WATER = 30;
 
 function Subtitle({ developer, selected, platforms }: { developer: string | null; selected: string[]; platforms: string[] }) {
   const tags = arrangePlatforms(platforms, selected);
@@ -113,12 +115,18 @@ export default function DiscoverView({ category, onAdded, onOpen, addedKeys }: P
     try { await api.setDiscoverPlatforms(next); } catch (e) { setError(String(e)); }
   }
 
+  /** Asks for more picks once a list that can grow has run low. */
+  function topUpIfLow() {
+    if (result?.more && available.length - 1 < LOW_WATER) load(false);
+  }
+
   async function ignore(r: Recommendation) {
     const key = `${r.source}:${r.externalId}`;
     setHidden((prev) => new Set(prev).add(key));
     setResult((prev) => (prev ? { ...prev, ignoredCount: prev.ignoredCount + 1 } : prev));
     try {
       await api.ignoreGame({ source: r.source, externalId: r.externalId, title: r.title, imageUrl: r.imageUrl, year: r.year });
+      topUpIfLow();
     } catch (e) {
       setHidden((prev) => { const n = new Set(prev); n.delete(key); return n; });
       setResult((prev) => (prev ? { ...prev, ignoredCount: prev.ignoredCount - 1 } : prev));
@@ -134,6 +142,7 @@ export default function DiscoverView({ category, onAdded, onOpen, addedKeys }: P
       promptRating(await api.addFromSearch(category, r.source, r.externalId, section));
       setAdded((prev) => new Set(prev).add(key));
       onAdded();
+      topUpIfLow();
     } catch (e) {
       setError(String(e));
     } finally {
@@ -176,7 +185,7 @@ export default function DiscoverView({ category, onAdded, onOpen, addedKeys }: P
         {years && <YearRangeFilter value={years} onChange={saveYears} />}
         <div className="spacer" />
         {result && result.ignoredCount > 0 && (
-          <button className="btn small" onClick={() => setShowIgnored(true)} title="View and restore ignored games">
+          <button className="btn small" onClick={() => setShowIgnored(true)} title={`View and restore ignored ${meta.noun}`}>
             Ignored ({result.ignoredCount})
           </button>
         )}
@@ -208,7 +217,13 @@ export default function DiscoverView({ category, onAdded, onOpen, addedKeys }: P
         </div>
       )}
 
-      {!result && loading && <p className="muted">Building recommendations… this takes a few seconds.</p>}
+      {!result && loading && (
+        <p className="muted">
+          {category === "tv"
+            ? "Building recommendations… the first time can take a minute while shows are matched between TMDB and TVMaze."
+            : "Building recommendations… this takes a few seconds."}
+        </p>
+      )}
       {result && loading && <p className="muted">Refreshing recommendations…</p>}
 
       {result && result.generatedAt === 0 && !loading && (

@@ -63,7 +63,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
 
   const isTv = category === "tv";
   const [libTab, setLibTab] = useState<"library" | "discover">("library");
-  const discoverEnabled = category === "game" || category === "movie";
+  const discoverEnabled = category === "game" || category === "movie" || category === "tv";
   const tab: TvTab | "discover" = isTv ? tvTab : libTab;
   const rootRef = useRef<HTMLDivElement>(null);
   const rememberScroll = useTabScroll(rootRef, tab);
@@ -230,7 +230,7 @@ export default function CategoryView({ category, reloadKey, onReload, onOpenItem
             <button className={`subtab ${tab === "library" ? "active" : ""}`} onClick={() => selectTab("library")}>Library</button>
             <button className={`subtab ${tab === "next" ? "active" : ""}`} onClick={() => selectTab("next")}>Watch Next</button>
             <button className={`subtab ${tab === "upcoming" ? "active" : ""}`} onClick={() => selectTab("upcoming")}>Upcoming</button>
-            <button className="subtab" disabled title="Coming soon">Discover</button>
+            <button className={`subtab ${tab === "discover" ? "active" : ""}`} onClick={() => selectTab("discover")}>Discover</button>
             <div className="spacer" />
             <button className="btn small" onClick={refreshAll} disabled={refreshingAll || tvSyncing}>
               {refreshingAll || tvSyncing ? "Refreshing shows…" : "⟳ Refresh all shows"}

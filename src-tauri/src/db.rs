@@ -178,6 +178,11 @@ fn schema_sql() -> String {
              ignored_at TEXT NOT NULL,
              PRIMARY KEY (source, external_id)
          );
+         CREATE TABLE IF NOT EXISTS provider_cache (
+             key TEXT PRIMARY KEY,
+             value TEXT NOT NULL,
+             fetched_at INTEGER NOT NULL
+         );
          CREATE TABLE IF NOT EXISTS discover_seen (
              source TEXT NOT NULL,
              external_id TEXT NOT NULL,
@@ -570,6 +575,22 @@ pub fn list_seen(conn: &Connection, source: &str) -> AppResult<HashMap<i64, crat
         .into_iter()
         .filter_map(|(id, times, last_seen)| Some((id.parse().ok()?, crate::discover::Seen { times, last_seen })))
         .collect())
+}
+
+/// A saved provider response and the Unix second it was fetched.
+pub fn get_cached(conn: &Connection, key: &str) -> AppResult<Option<(String, i64)>> {
+    Ok(conn
+        .query_row("SELECT value, fetched_at FROM provider_cache WHERE key = ?1", [key], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()?)
+}
+
+pub fn put_cached(conn: &Connection, key: &str, value: &str, fetched_at: i64) -> AppResult<()> {
+    conn.execute(
+        "INSERT INTO provider_cache (key, value, fetched_at) VALUES (?1, ?2, ?3)
+         ON CONFLICT(key) DO UPDATE SET value = excluded.value, fetched_at = excluded.fetched_at",
+        params![key, value, fetched_at],
+    )?;
+    Ok(())
 }
 
 pub fn get_setting(conn: &Connection, key: &str) -> AppResult<Option<String>> {
@@ -1532,6 +1553,15 @@ mod seen_tests {
         let c = Connection::open_in_memory().unwrap();
         c.execute_batch(&schema_sql()).unwrap();
         c
+    }
+
+    #[test]
+    fn provider_cache_round_trips_and_overwrites() {
+        let c = conn();
+        assert_eq!(get_cached(&c, "k").unwrap(), None);
+        put_cached(&c, "k", "a", 1).unwrap();
+        put_cached(&c, "k", "b", 2).unwrap();
+        assert_eq!(get_cached(&c, "k").unwrap(), Some(("b".to_string(), 2)));
     }
 
     #[test]

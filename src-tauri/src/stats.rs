@@ -882,7 +882,7 @@ pub fn compute(items: &[Item], episodes: &HashMap<i64, Vec<Episode>>, today: Nai
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{json, Value};
 
     fn d(s: &str) -> NaiveDate {
         NaiveDate::parse_from_str(s, "%Y-%m-%d").unwrap()

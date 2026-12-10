@@ -9,6 +9,8 @@ mod history;
 mod models;
 mod series;
 mod stats;
+mod tmdb_pool;
+mod tv_ids;
 
 use std::sync::atomic::AtomicBool;
 use std::sync::Mutex;
@@ -84,6 +86,7 @@ fn main() {
             commands::list_library,
             commands::get_item,
             commands::get_trailer,
+            commands::preview_trailer,
             commands::search,
             commands::add_from_search,
             commands::add_manual,

@@ -3,14 +3,16 @@ import { api, Episode, Item } from "../api";
 import { epDate, fmtDate } from "../utils";
 
 interface Props {
-  item: Item;
+  /** The library show, or null for a show that is not in the library: then the list is read-only. */
+  item: Item | null;
   episodes: Episode[];
-  onShowUpdated: (item: Item) => Promise<void>;
-  onEpisodesChanged: () => Promise<void>;
+  onShowUpdated?: (item: Item) => Promise<void>;
+  onEpisodesChanged?: () => Promise<void>;
   onError: (msg: string) => void;
 }
 
 export default function EpisodeList({ item, episodes, onShowUpdated, onEpisodesChanged, onError }: Props) {
+  const readOnly = item === null;
   const [pending, setPending] = useState(false);
   const [expanded, setExpanded] = useState<Set<number> | null>(null);
 
@@ -46,6 +48,7 @@ export default function EpisodeList({ item, episodes, onShowUpdated, onEpisodesC
     });
 
   async function act(fn: () => Promise<Item>) {
+    if (!onShowUpdated) return;
     setPending(true);
     try {
       await onShowUpdated(await fn());
@@ -67,20 +70,20 @@ export default function EpisodeList({ item, episodes, onShowUpdated, onEpisodesC
           {seasons.length} season{seasons.length === 1 ? "" : "s"} · {episodes.length} episodes
         </span>
         <div className="spacer" />
-        {unwatchedCount > 0 && (
+        {item && unwatchedCount > 0 && (
           <button className="btn small" disabled={pending} onClick={() => act(() => api.markAllWatched(item.id))}>
             Mark all aired as watched
           </button>
         )}
       </div>
 
-      {item.source === "manual" && (
+      {item?.source === "manual" && onEpisodesChanged && (
         <AddEpisodes itemId={item.id} defaultSeason={Math.max(1, maxSeason)} onAdded={onEpisodesChanged} onError={onError} />
       )}
 
       {episodes.length === 0 ? (
         <p className="empty">
-          No episodes yet. {item.source === "manual" ? "Add some above." : "Try the Refresh button."}
+          No episodes yet.{readOnly ? "" : item.source === "manual" ? " Add some above." : " Try the Refresh button."}
         </p>
       ) : (
         seasons.map(({ season, eps }) => {
@@ -92,18 +95,21 @@ export default function EpisodeList({ item, episodes, onShowUpdated, onEpisodesC
           return (
             <div className="season" key={season}>
               <div className="season-header" onClick={() => toggleOpen(season)}>
-                <input
-                  type="checkbox"
-                  checked={all}
-                  disabled={pending || aired.length === 0}
-                  ref={(el) => { if (el) el.indeterminate = some; }}
-                  onClick={(e) => e.stopPropagation()}
-                  onChange={(e) => act(() => api.setSeasonWatched(item.id, season, e.target.checked))}
-                  title={all ? "Mark season unwatched" : "Mark all aired episodes in this season watched"}
-                />
+                {item && (
+                  <input
+                    type="checkbox"
+                    checked={all}
+                    disabled={pending || aired.length === 0}
+                    ref={(el) => { if (el) el.indeterminate = some; }}
+                    onClick={(e) => e.stopPropagation()}
+                    onChange={(e) => act(() => api.setSeasonWatched(item.id, season, e.target.checked))}
+                    title={all ? "Mark season unwatched" : "Mark all aired episodes in this season watched"}
+                  />
+                )}
                 <h3>Season {season}</h3>
                 <span className="muted small">
-                  {watched}/{aired.length} watched{unaired > 0 ? ` · ${unaired} upcoming` : ""}
+                  {readOnly ? `${eps.length} episode${eps.length === 1 ? "" : "s"}` : `${watched}/${aired.length} watched`}
+                  {unaired > 0 ? ` · ${unaired} upcoming` : ""}
                 </span>
                 <span className="spacer" />
                 <span className={`chev ${isOpen(season) ? "open" : ""}`}>▸</span>
@@ -114,15 +120,17 @@ export default function EpisodeList({ item, episodes, onShowUpdated, onEpisodesC
                   return (
                     <label
                       key={ep.id}
-                      className={`episode-row ${ep.watched ? "watched" : ""} ${!ep.aired ? "unaired" : ""}`}
+                      className={`episode-row ${ep.watched ? "watched" : ""} ${!ep.aired ? "unaired" : ""} ${readOnly ? "readonly" : ""}`}
                       title={ep.summary ?? undefined}
                     >
-                      <input
-                        type="checkbox"
-                        checked={ep.watched}
-                        disabled={pending || (!ep.aired && !ep.watched)}
-                        onChange={(e) => act(() => api.setEpisodeWatched(ep.id, e.target.checked))}
-                      />
+                      {!readOnly && (
+                        <input
+                          type="checkbox"
+                          checked={ep.watched}
+                          disabled={pending || (!ep.aired && !ep.watched)}
+                          onChange={(e) => act(() => api.setEpisodeWatched(ep.id, e.target.checked))}
+                        />
+                      )}
                       <span className="ep-num">E{ep.number ?? "?"}</span>
                       <span className="ep-name">{ep.name || "Title TBA"}</span>
                       <span className="ep-runtime">{ep.runtime ? `${ep.runtime} min` : "Runtime TBA"}</span>
